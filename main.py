@@ -11,3 +11,4 @@ if st.button("Test forbindelsen til Flask"):
         st.error("Kunne ikke hente svar fra Flask. Tjek, at serveren kører på port 5001.")
     else:
         st.success(f"Flask svarer: {response.json()['status']}")
+
