@@ -1,12 +1,14 @@
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 import httpx
 import streamlit as st
 
 FLASK_URL = "http://127.0.0.1:5001"
-DEMO_EMPLOYEE_ID = 1
-DATE = "2026-12-07"
 MEALS = ("Dagens ret", "Vegetar", "Pescetar", "Ingen frokost")
 PARTICIPATION_OPTIONS = ("Fast med", "Tilmeld selv")
 DEFAULT_MEALS = ("Dagens ret", "Vegetar", "Pescetar")
+MAX_MONTH_OFFSET = 3
 
 st.title("Frokostordning")
 
@@ -20,21 +22,20 @@ if st.button("Test forbindelsen til Flask"):
         st.success(f"Flask svarer: {response.json()['status']}")
 
 
-def save_meal():
-    meal = st.session_state.meal
+def save_meal(employee_id, choice_date, key, confirmed_meal):
+    meal = st.session_state[key]
     try:
         response = httpx.put(
-            f"{FLASK_URL}/employees/{DEMO_EMPLOYEE_ID}/choices/{DATE}",
+            f"{FLASK_URL}/employees/{employee_id}/choices/{choice_date}",
             json={"meal": meal},
             timeout=3.0,
         )
         response.raise_for_status()
     except httpx.HTTPError:
-        st.session_state.meal = st.session_state.confirmed_meal
-        st.session_state.meal_saved = False
+        st.session_state[key] = confirmed_meal
+        st.session_state.meal_feedback = (employee_id, choice_date, False)
     else:
-        st.session_state.confirmed_meal = meal
-        st.session_state.meal_saved = True
+        st.session_state.meal_feedback = (employee_id, choice_date, True)
 
 
 def show_preferences(employee_id):
@@ -125,6 +126,67 @@ def show_employee_removal(employee_id, name):
         st.rerun()
 
 
+def change_month(step):
+    offset = st.session_state.month_offset + step
+    st.session_state.month_offset = max(0, min(offset, MAX_MONTH_OFFSET))
+
+
+def show_month_schedule(employee_id):
+    st.subheader("Månedsskema")
+    if "month_offset" not in st.session_state:
+        st.session_state.month_offset = 0
+
+    offset = st.session_state.month_offset
+    browser_timezone = st.context.timezone
+    today = datetime.now(ZoneInfo(browser_timezone) if browser_timezone else None)
+    years, month_index = divmod(today.month - 1 + offset, 12)
+    month = f"{today.year + years:04d}-{month_index + 1:02d}"
+    st.write(month)
+
+    with st.container(horizontal=True, gap="xsmall"):
+        st.button("Forrige måned", on_click=change_month, args=(-1,), disabled=offset == 0)
+        st.button("Næste måned", on_click=change_month, args=(1,), disabled=offset == MAX_MONTH_OFFSET)
+
+    feedback = st.session_state.pop("meal_feedback", None)
+    if feedback is not None:
+        saved_employee, saved_date, saved = feedback
+        if saved_employee == employee_id and saved_date.startswith(f"{month}-"):
+            if saved:
+                st.success("Gemt")
+            else:
+                st.error(f"Kunne ikke gemme frokostvalget for {saved_date}.")
+
+    try:
+        response = httpx.get(f"{FLASK_URL}/employees/{employee_id}/months/{month}", timeout=3.0)
+        response.raise_for_status()
+        rows = response.json()
+        if not isinstance(rows, list):
+            raise ValueError("Ugyldigt månedsskema")
+        choices = [(row["date"], row["meal"]) for row in rows]
+        if any(not isinstance(day, str) or meal not in MEALS for day, meal in choices):
+            raise ValueError("Ugyldigt dagsvalg i månedsskemaet")
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        st.error("Kunne ikke hente månedsskemaet.")
+        return
+
+    for choice_date, meal in choices:
+        key = f"meal_{employee_id}_{choice_date}"
+        # Flask kan have beregnet et nyt valg efter en ændring af standardportionen.
+        if st.session_state.get(key) != meal:
+            st.session_state[key] = meal
+
+        date_column, meal_column = st.columns([1, 2], vertical_alignment="center")
+        date_column.write(choice_date)
+        meal_column.selectbox(
+            f"Frokostvalg for {choice_date}",
+            MEALS,
+            key=key,
+            label_visibility="collapsed",
+            on_change=save_meal,
+            args=(employee_id, choice_date, key, meal),
+        )
+
+
 st.subheader("Medarbejdere")
 
 if st.session_state.pop("employee_added", False):
@@ -172,37 +234,4 @@ if employee_id is None:
 else:
     show_employee_removal(employee_id, employee_names[employee_id])
     show_preferences(employee_id)
-
-if employee_id != DEMO_EMPLOYEE_ID:
-    st.session_state.pop("meal", None)
-    st.stop()
-
-st.write(f"{employee_names[employee_id]} · {DATE}")
-
-if "meal" not in st.session_state:
-    try:
-        response = httpx.get(f"{FLASK_URL}/weeks/{DATE}", timeout=3.0)
-        response.raise_for_status()
-        meal = response.json()["choices"][0]["meal"]
-        if meal not in MEALS:
-            raise ValueError("Ukendt frokostvalg")
-    except httpx.HTTPStatusError as error:
-        st.error(f"Kunne ikke indlæse frokostvalget (HTTP {error.response.status_code}).")
-        st.stop()
-    except httpx.RequestError:
-        st.error("Kunne ikke få svar fra Flask. Tjek, at serveren kører på port 5001.")
-        st.stop()
-    except (ValueError, KeyError, IndexError, TypeError):
-        st.error("Flask returnerede et ugyldigt frokostvalg.")
-        st.stop()
-
-    st.session_state.confirmed_meal = meal
-    st.session_state.meal = meal
-
-st.selectbox("Frokostvalg", MEALS, key="meal", on_change=save_meal)
-
-meal_saved = st.session_state.pop("meal_saved", None)
-if meal_saved is True:
-    st.success("Gemt")
-elif meal_saved is False:
-    st.error("Kunne ikke gemme frokostvalget. Det senest bekræftede valg vises igen.")
+    show_month_schedule(employee_id)
