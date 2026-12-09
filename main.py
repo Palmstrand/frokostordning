@@ -1,4 +1,6 @@
-from datetime import datetime
+import csv
+from datetime import datetime, timedelta
+from io import StringIO
 from zoneinfo import ZoneInfo
 
 import httpx
@@ -11,15 +13,17 @@ DEFAULT_MEALS = ("Dagens ret", "Vegetar", "Pescetar")
 MAX_MONTH_OFFSET = 3
 
 st.title("Frokostordning")
+page = st.sidebar.radio("Visning", ("Bestil mad", "Bestillinger"))
 
-if st.button("Test forbindelsen til Flask"):
-    try:
-        response = httpx.get(f"{FLASK_URL}/health", timeout=3.0)
-        response.raise_for_status()
-    except httpx.HTTPError:
-        st.error("Kunne ikke hente svar fra Flask. Tjek, at serveren kører på port 5001.")
-    else:
-        st.success(f"Flask svarer: {response.json()['status']}")
+with st.bottom:
+    if st.button("Test forbindelsen til Flask"):
+        try:
+            response = httpx.get(f"{FLASK_URL}/health", timeout=3.0)
+            response.raise_for_status()
+        except httpx.HTTPError:
+            st.error("Kunne ikke hente svar fra Flask. Tjek, at serveren kører på port 5001.")
+        else:
+            st.success(f"Flask svarer: {response.json()['status']}")
 
 
 def save_meal(employee_id, choice_date, key, confirmed_meal):
@@ -201,7 +205,87 @@ def show_month_schedule(employee_id):
         )
 
 
-st.subheader("Medarbejdere")
+def show_week_orders():
+    st.subheader("Ugens bestillinger")
+    today = datetime.now(ZoneInfo("Europe/Copenhagen")).date()
+    selected_date = st.date_input("Dato i ugen", value=today, format="DD-MM-YYYY", key="order_week_date")
+    monday = selected_date - timedelta(days=selected_date.weekday())
+    friday = monday + timedelta(days=4)
+    st.write(f"{monday.isoformat()} – {friday.isoformat()}")
+
+    try:
+        response = httpx.get(f"{FLASK_URL}/orders/weeks/{monday.isoformat()}", timeout=3.0)
+        response.raise_for_status()
+        week = response.json()
+        day_rows = week["days"]
+        days = [day["date"] for day in day_rows]
+        if days != [(monday + timedelta(days=offset)).isoformat() for offset in range(5)]:
+            raise ValueError("Ugyldig ugeoversigt")
+
+        missing_days = {day["date"] for day in day_rows if day["history_missing"]}
+        headings = {day: f"{day} *" if day in missing_days else day for day in days}
+        employees = []
+        csv_file = StringIO(newline="")
+        writer = csv.writer(csv_file)
+        writer.writerow(["Medarbejder", *days])
+        for employee in week["employees"]:
+            name = employee["name"]
+            meals = [employee["meals"].get(day) for day in days]
+            writer.writerow([name, *meals])
+
+            row = {"Medarbejder": name}
+            for day, meal in zip(days, meals):
+                if meal is None:
+                    meal = "Historik mangler" if day in missing_days else "Intet valg"
+                row[headings[day]] = meal
+            employees.append(row)
+
+        portions = [
+            {"Portion": meal, **{headings[day["date"]]: day["portions"][meal] for day in day_rows}}
+            for meal in DEFAULT_MEALS
+        ]
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        st.error("Kunne ikke hente ugens bestillinger.")
+        return
+
+    if missing_days:
+        st.warning("Datoer markeret med (*) mangler historik. Portionstallene for de datoer kan være ufuldstændige.")
+
+    st.markdown("**Portioner pr. dag**")
+    st.dataframe(portions, hide_index=True)
+
+    portions_csv = StringIO(newline="")
+    portions_writer = csv.DictWriter(portions_csv, fieldnames=["Portion", *headings.values()])
+    portions_writer.writeheader()
+    portions_writer.writerows(portions)
+    st.download_button(
+        "Download CSV med portionstal",
+        data=portions_csv.getvalue(),
+        file_name=f"portionstal-{monday.isoformat()}.csv",
+        mime="text/csv",
+        on_click="ignore",
+    )
+
+    if employees:
+        st.dataframe(employees, hide_index=True)
+    else:
+        st.info("Ingen medarbejdere på ugens bestillinger.")
+
+    st.download_button(
+        "Download CSV",
+        data=csv_file.getvalue(),
+        file_name=f"bestillingsoversigt-{monday.isoformat()}.csv",
+        mime="text/csv",
+        on_click="ignore",
+    )
+
+
+if page == "Bestillinger":
+    show_week_orders()
+    st.stop()
+
+
+st.subheader("Vælg medarbejder")
 
 if st.session_state.pop("employee_added", False):
     st.success("Medarbejderen er tilføjet.")
@@ -221,7 +305,7 @@ except (httpx.HTTPError, ValueError, KeyError, TypeError):
 else:
     if employee_names:
         employee_id = st.selectbox(
-            "Medarbejder",
+            "",
             list(employee_names),
             index=None,
             placeholder="Vælg en medarbejder",
