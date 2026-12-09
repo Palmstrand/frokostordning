@@ -344,6 +344,102 @@ def get_example_week():
     }
 
 
+@app.get("/orders/weeks/<week_start>")
+def get_week_orders(week_start):
+    try:
+        monday = date.fromisoformat(week_start)
+    except ValueError:
+        return {"error": "Ugestart skal være en mandag i formatet YYYY-MM-DD"}, 400
+    if monday.isoformat() != week_start or monday.weekday() != 0:
+        return {"error": "Ugestart skal være en mandag i formatet YYYY-MM-DD"}, 400
+
+    weekdays = [monday + timedelta(days=offset) for offset in range(5)]
+    period = (week_start, weekdays[-1].isoformat())
+    names = {}
+    days = []
+    meals_by_date = {}
+
+    with closing(connect_db()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        now = datetime.now(COPENHAGEN)
+        finalize_due_orders(connection, now, monday, weekdays[-1])
+        active_employees = connection.execute("""
+            SELECT employees.id, employees.name,
+                   employee_preferences.participation, employee_preferences.default_meal
+            FROM employees
+            LEFT JOIN employee_preferences ON employee_preferences.employee_id = employees.id
+            WHERE employees.active = 1
+        """).fetchall()
+
+        final_orders = {}
+        for day, employee_id, name, meal in connection.execute("""
+            SELECT final_orders.date, final_order_choices.employee_id,
+                   final_order_choices.employee_name, final_order_choices.meal
+            FROM final_orders
+            LEFT JOIN final_order_choices ON final_order_choices.date = final_orders.date
+            WHERE final_orders.date BETWEEN ? AND ?
+        """, period):
+            order = final_orders.setdefault(day, {})
+            if employee_id is not None:
+                order[employee_id] = (name, meal)
+
+        saved_choices = {}
+        for day, employee_id, name, meal in connection.execute("""
+            SELECT daily_choices.date, employees.id, employees.name, daily_choices.meal
+            FROM daily_choices
+            JOIN employees ON employees.id = daily_choices.employee_id
+            WHERE daily_choices.date BETWEEN ? AND ?
+        """, period):
+            saved_choices.setdefault(day, {})[employee_id] = (name, meal)
+
+    for day in weekdays:
+        day_text = day.isoformat()
+        final_order = final_orders.get(day_text)
+        locked = final_order is not None or is_order_locked(day, now)
+        history_missing = locked and final_order is None
+        choices = saved_choices.get(day_text, {})
+        meals = {}
+
+        if final_order is not None:
+            for employee_id, (name, meal) in final_order.items():
+                names[employee_id] = name
+                meals[employee_id] = meal
+        elif history_missing:
+            for employee_id, name, _, _ in active_employees:
+                names.setdefault(employee_id, name)
+            for employee_id, (name, meal) in choices.items():
+                names.setdefault(employee_id, name)
+                meals[employee_id] = meal
+        else:
+            for employee_id, name, participation, default_meal in active_employees:
+                names.setdefault(employee_id, name)
+                _, saved_meal = choices.get(employee_id, (None, None))
+                meals[employee_id] = resolve_meal(saved_meal, participation, default_meal)
+
+        portions = {"Dagens ret": 0, "Vegetar": 0, "Pescetar": 0}
+        for meal in meals.values():
+            if meal in portions:
+                portions[meal] += 1
+        days.append({"date": day_text, "locked": locked, "history_missing": history_missing, "portions": portions})
+        meals_by_date[day_text] = meals
+
+    return {
+        "week_start": week_start,
+        "days": days,
+        "employees": [
+            {
+                "id": employee_id,
+                "name": name,
+                "meals": {
+                    day: meals.get(employee_id, "Ingen frokost" if day in final_orders else None)
+                    for day, meals in meals_by_date.items()
+                },
+            }
+            for employee_id, name in sorted(names.items())
+        ],
+    }
+
+
 @app.put("/employees/<int:employee_id>/choices/<choice_date>")
 def save_daily_choice(employee_id, choice_date):
     try:
