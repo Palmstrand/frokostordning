@@ -1,11 +1,15 @@
+import re
 import sqlite3
 from calendar import monthrange
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
+from io import BytesIO
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from flask import Flask, request
+from flask import Flask, request, send_file
+from PIL import Image
+from werkzeug.exceptions import RequestEntityTooLarge
 
 app = Flask(__name__)
 
@@ -18,6 +22,9 @@ DEFAULT_PREFERENCES = {"participation": "Tilmeld selv", "default_meal": "Dagens 
 PREFERENCES_ROUTE = "/employees/<int:employee_id>/preferences"
 MAX_SQLITE_ID = 2**63 - 1
 COPENHAGEN = ZoneInfo("Europe/Copenhagen")
+MAX_MENU_BYTES = 5 * 1024 * 1024
+MAX_MENU_SLOTS = 4
+MENU_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".pdf": "application/pdf"}
 
 
 def is_order_locked(day, now=None):
@@ -53,7 +60,38 @@ def connect_db():
         )
     """)
     initialize_order_history(connection)
+    initialize_menus(connection)
     return connection
+
+
+def initialize_menus(connection):
+    table_info = "PRAGMA table_info(menu)"
+    if any(column[1] == "rotation" for column in connection.execute(table_info)):
+        return
+
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        columns = [column[1] for column in connection.execute(table_info)]
+        if "rotation" in columns:
+            return
+        if columns:
+            connection.execute("ALTER TABLE menu RENAME TO previous_menu")
+
+        connection.execute(f"""
+            CREATE TABLE menu (
+                id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND {MAX_MENU_SLOTS}),
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                content BLOB NOT NULL,
+                rotation INTEGER NOT NULL DEFAULT 0
+            )
+        """)
+        if columns:
+            connection.execute("""
+                INSERT INTO menu (id, filename, content_type, content)
+                SELECT id, filename, content_type, content FROM previous_menu
+            """)
+            connection.execute("DROP TABLE previous_menu")
 
 
 def initialize_order_history(connection):
@@ -178,6 +216,95 @@ def employee_is_active(connection, employee_id):
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/menu")
+@app.get("/menu/<int:slot>")
+def get_menu(slot=1):
+    if not 1 <= slot <= MAX_MENU_SLOTS:
+        return {"error": "Menupladsen findes ikke"}, 404
+    with closing(connect_db()) as connection:
+        row = connection.execute(
+            "SELECT filename, content_type, content, rotation FROM menu WHERE id = ?", (slot,)
+        ).fetchone()
+    if row is None:
+        return {"error": "Der er ingen uploadet menu"}, 404
+
+    filename, content_type, content, rotation = row
+    response = send_file(BytesIO(content), mimetype=content_type, download_name=filename)
+    response.headers["X-Menu-Rotation"] = str(rotation)
+    return response
+
+
+def is_valid_menu(content, content_type):
+    if content_type == "image/jpeg":
+        try:
+            with Image.open(BytesIO(content), formats=["JPEG"]) as image:
+                image.load()
+        except (OSError, ValueError, Image.DecompressionBombError):
+            return False
+        return True
+    return re.match(rb"%PDF-[12]\.[0-9][\r\n]", content) is not None and content.rstrip().endswith(b"%%EOF")
+
+
+@app.put("/menu")
+@app.put("/menu/<int:slot>")
+def save_menu(slot=1):
+    if not 1 <= slot <= MAX_MENU_SLOTS:
+        return {"error": "Menupladsen findes ikke"}, 404
+    # Begræns også selve forespørgslen med plads til multipart-headerne.
+    request.max_content_length = MAX_MENU_BYTES + 64 * 1024
+    size_error = {"error": "Menufilen er for stor"}, 413
+    try:
+        files = request.files
+    except RequestEntityTooLarge:
+        return size_error
+
+    uploads = files.getlist("file")
+    if len(uploads) != 1 or len(files) != 1:
+        return {"error": "Upload én menufil i feltet file"}, 400
+
+    upload = uploads[0]
+    filename = Path((upload.filename or "").replace("\\", "/")).name
+    content_type = MENU_TYPES.get(Path(filename).suffix.lower())
+    if content_type is None or any(ord(char) < 32 or ord(char) == 127 for char in filename):
+        return {"error": "Menuen skal være en JPEG- eller PDF-fil"}, 400
+
+    content = upload.read(MAX_MENU_BYTES + 1)
+    if len(content) > MAX_MENU_BYTES:
+        return size_error
+    if not is_valid_menu(content, content_type):
+        return {"error": "Menufilen er tom eller ugyldig"}, 400
+
+    with closing(connect_db()) as connection, connection:
+        connection.execute("""
+            INSERT INTO menu (id, filename, content_type, content)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT (id) DO UPDATE SET filename = excluded.filename,
+                content_type = excluded.content_type, content = excluded.content, rotation = 0
+        """, (slot, filename, content_type, content))
+
+    return {"filename": filename, "content_type": content_type}
+
+
+@app.patch("/menu/<int:slot>")
+def rotate_menu(slot):
+    if not 1 <= slot <= MAX_MENU_SLOTS:
+        return {"error": "Menupladsen findes ikke"}, 404
+
+    data = request.get_json(silent=True)
+    angle = data.get("angle") if isinstance(data, dict) else None
+    if type(angle) is not int or angle not in (-90, 90):
+        return {"error": "Vælg en rotation på 90 grader"}, 400
+
+    with closing(connect_db()) as connection, connection:
+        result = connection.execute("""
+            UPDATE menu SET rotation = (rotation + ? + 360) % 360
+            WHERE id = ? AND content_type = 'image/jpeg'
+        """, (angle, slot))
+        if result.rowcount == 0:
+            return {"error": "Der er intet menubillede på den plads"}, 404
+    return "", 204
 
 
 @app.get("/employees")
