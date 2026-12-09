@@ -1,8 +1,9 @@
 import sqlite3
 from calendar import monthrange
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from flask import Flask, request
 
@@ -16,6 +17,21 @@ DEMO_EMPLOYEE_NAME = "Rasmus"
 DEFAULT_PREFERENCES = {"participation": "Tilmeld selv", "default_meal": "Dagens ret"}
 PREFERENCES_ROUTE = "/employees/<int:employee_id>/preferences"
 MAX_SQLITE_ID = 2**63 - 1
+COPENHAGEN = ZoneInfo("Europe/Copenhagen")
+
+
+def is_order_locked(day, now=None):
+    if now is None:
+        now = datetime.now(COPENHAGEN)
+    elif now.utcoffset() is None:
+        raise ValueError("Tidspunktet skal have en tidszone")
+
+    local_now = now.astimezone(COPENHAGEN)
+    if day <= local_now.date():
+        return True
+
+    deadline = datetime.combine(day - timedelta(days=1), time(14), tzinfo=COPENHAGEN)
+    return local_now >= deadline
 
 
 def connect_db():
@@ -36,7 +52,92 @@ def connect_db():
             default_meal TEXT NOT NULL
         )
     """)
+    initialize_order_history(connection)
     return connection
+
+
+def initialize_order_history(connection):
+    connection.executescript("""
+        CREATE TABLE IF NOT EXISTS order_history (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            start_date TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS final_orders (
+            date TEXT PRIMARY KEY
+        );
+        CREATE TABLE IF NOT EXISTS final_order_choices (
+            date TEXT NOT NULL,
+            employee_id INTEGER NOT NULL,
+            employee_name TEXT NOT NULL,
+            meal TEXT NOT NULL,
+            PRIMARY KEY (date, employee_id)
+        );
+    """)
+    if connection.execute("SELECT 1 FROM order_history WHERE id = 1").fetchone():
+        return
+
+    with connection:
+        connection.execute("BEGIN IMMEDIATE")
+        now = datetime.now(COPENHAGEN)
+        start = now.date()
+        # Historikken begynder ved den første hverdag, der stadig kan bestilles til.
+        while start.weekday() >= 5 or is_order_locked(start, now):
+            start += timedelta(days=1)
+        connection.execute(
+            "INSERT INTO order_history (id, start_date) VALUES (1, ?) ON CONFLICT (id) DO NOTHING",
+            (start.isoformat(),),
+        )
+
+
+def resolve_meal(saved_meal, participation, default_meal):
+    if saved_meal is not None:
+        return saved_meal
+    if participation is None:
+        participation = DEFAULT_PREFERENCES["participation"]
+        default_meal = DEFAULT_PREFERENCES["default_meal"]
+    if participation == "Fast med":
+        return default_meal
+    return "Ingen frokost"
+
+
+def save_final_order(connection, day):
+    employees = connection.execute("""
+        SELECT employees.id, employees.name, daily_choices.meal,
+               employee_preferences.participation, employee_preferences.default_meal
+        FROM employees
+        LEFT JOIN daily_choices ON daily_choices.employee_id = employees.id
+            AND daily_choices.date = ?
+        LEFT JOIN employee_preferences ON employee_preferences.employee_id = employees.id
+        WHERE employees.active = 1
+    """, (day,)).fetchall()
+
+    # Datoen markerer også en færdig bestilling på dage, hvor ingen bestiller frokost.
+    connection.execute("INSERT INTO final_orders (date) VALUES (?)", (day,))
+    for employee_id, name, saved_meal, participation, default_meal in employees:
+        meal = resolve_meal(saved_meal, participation, default_meal)
+        if meal != "Ingen frokost":
+            connection.execute("""
+                INSERT INTO final_order_choices (date, employee_id, employee_name, meal)
+                VALUES (?, ?, ?, ?)
+            """, (day, employee_id, name, meal))
+
+
+def finalize_due_orders(connection, now, first_day=None, last_day=None):
+    start_text = connection.execute("SELECT start_date FROM order_history WHERE id = 1").fetchone()[0]
+    start = date.fromisoformat(start_text)
+    first_day = max(start, first_day or start)
+    tomorrow = now.date() + timedelta(days=1)
+    last_day = min(tomorrow, last_day or tomorrow)
+    saved_days = {row[0] for row in connection.execute(
+        "SELECT date FROM final_orders WHERE date BETWEEN ? AND ?",
+        (first_day.isoformat(), last_day.isoformat()),
+    )}
+
+    for ordinal in range(first_day.toordinal(), last_day.toordinal() + 1):
+        day = date.fromordinal(ordinal)
+        day_text = day.isoformat()
+        if day.weekday() < 5 and day_text not in saved_days and is_order_locked(day, now):
+            save_final_order(connection, day_text)
 
 
 def initialize_employees(connection):
@@ -95,10 +196,11 @@ def create_employee():
     if not name:
         return {"error": "Navn skal være tekst og må ikke være tomt"}, 400
 
-    with closing(connect_db()) as connection:
+    with closing(connect_db()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        finalize_due_orders(connection, datetime.now(COPENHAGEN))
         result = connection.execute("INSERT INTO employees (name) VALUES (?)", (name,))
         employee_id = result.lastrowid
-        connection.commit()
 
     return {"id": employee_id, "name": name}, 201
 
@@ -108,13 +210,12 @@ def remove_employee(employee_id):
     if employee_id > MAX_SQLITE_ID:
         return {"error": "Medarbejderen findes ikke"}, 404
 
-    with closing(connect_db()) as connection:
-        result = connection.execute(
-            "UPDATE employees SET active = 0 WHERE id = ? AND active = 1", (employee_id,)
-        )
-        if result.rowcount == 0:
+    with closing(connect_db()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
+        if not employee_is_active(connection, employee_id):
             return {"error": "Medarbejderen findes ikke"}, 404
-        connection.commit()
+        finalize_due_orders(connection, datetime.now(COPENHAGEN))
+        connection.execute("UPDATE employees SET active = 0 WHERE id = ?", (employee_id,))
 
     return "", 204
 
@@ -166,6 +267,7 @@ def save_preferences(employee_id):
         if default_meal not in ("Dagens ret", "Vegetar", "Pescetar"):
             return {"error": "Ugyldigt valg for default_meal"}, 400
 
+        finalize_due_orders(connection, datetime.now(COPENHAGEN))
         connection.execute("""
             INSERT INTO employee_preferences (employee_id, participation, default_meal)
             VALUES (?, ?, ?)
@@ -187,25 +289,40 @@ def get_employee_month(employee_id, month):
         return {"error": "Medarbejderen findes ikke"}, 404
 
     last_day = first_day.replace(day=monthrange(first_day.year, first_day.month)[1])
-    with closing(connect_db()) as connection:
+    with closing(connect_db()) as connection, connection:
+        connection.execute("BEGIN IMMEDIATE")
         preferences = read_preferences(connection, employee_id)
         if preferences is None:
             return {"error": "Medarbejderen findes ikke"}, 404
+
+        now = datetime.now(COPENHAGEN)
+        finalize_due_orders(connection, now, first_day, last_day)
+        final_meals = dict(connection.execute("""
+            SELECT final_orders.date, COALESCE(final_order_choices.meal, 'Ingen frokost')
+            FROM final_orders
+            LEFT JOIN final_order_choices ON final_order_choices.date = final_orders.date
+                AND final_order_choices.employee_id = ?
+            WHERE final_orders.date BETWEEN ? AND ?
+        """, (employee_id, first_day.isoformat(), last_day.isoformat())))
         saved_meals = dict(connection.execute("""
             SELECT date, meal FROM daily_choices
             WHERE employee_id = ? AND date BETWEEN ? AND ?
         """, (employee_id, first_day.isoformat(), last_day.isoformat())))
-
-    default_meal = "Ingen frokost"
-    if preferences["participation"] == "Fast med":
-        default_meal = preferences["default_meal"]
 
     days = []
     for day in range(1, last_day.day + 1):
         current_date = first_day.replace(day=day)
         if current_date.weekday() < 5:
             date_text = current_date.isoformat()
-            days.append({"date": date_text, "meal": saved_meals.get(date_text, default_meal)})
+            locked = date_text in final_meals or is_order_locked(current_date, now)
+            if locked:
+                # Før historikstart kan kun gamle, udtrykkeligt gemte valg vises.
+                meal = final_meals.get(date_text, saved_meals.get(date_text))
+            else:
+                meal = resolve_meal(
+                    saved_meals.get(date_text), preferences["participation"], preferences["default_meal"]
+                )
+            days.append({"date": date_text, "meal": meal, "locked": locked})
     return days
 
 
@@ -250,6 +367,9 @@ def save_daily_choice(employee_id, choice_date):
 
         if meal not in ("Dagens ret", "Vegetar", "Pescetar", "Ingen frokost"):
             return {"error": "Ugyldigt frokostvalg"}, 400
+
+        if is_order_locked(day):
+            return {"error": "Bestillingsfristen er udløbet"}, 409
 
         connection.execute("""
             INSERT INTO daily_choices (employee_id, date, meal)
