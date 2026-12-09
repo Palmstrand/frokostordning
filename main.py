@@ -31,11 +31,15 @@ def save_meal(employee_id, choice_date, key, confirmed_meal):
             timeout=3.0,
         )
         response.raise_for_status()
-    except httpx.HTTPError:
+    except httpx.HTTPError as error:
         st.session_state[key] = confirmed_meal
-        st.session_state.meal_feedback = (employee_id, choice_date, False)
+        if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 409:
+            message = "Bestillingsfristen er udløbet"
+        else:
+            message = f"Kunne ikke gemme frokostvalget for {choice_date}."
     else:
-        st.session_state.meal_feedback = (employee_id, choice_date, True)
+        message = None
+    st.session_state.meal_feedback = (employee_id, choice_date, message)
 
 
 def show_preferences(employee_id):
@@ -149,12 +153,12 @@ def show_month_schedule(employee_id):
 
     feedback = st.session_state.pop("meal_feedback", None)
     if feedback is not None:
-        saved_employee, saved_date, saved = feedback
+        saved_employee, saved_date, error_message = feedback
         if saved_employee == employee_id and saved_date.startswith(f"{month}-"):
-            if saved:
+            if error_message is None:
                 st.success("Gemt")
             else:
-                st.error(f"Kunne ikke gemme frokostvalget for {saved_date}.")
+                st.error(error_message)
 
     try:
         response = httpx.get(f"{FLASK_URL}/employees/{employee_id}/months/{month}", timeout=3.0)
@@ -162,21 +166,31 @@ def show_month_schedule(employee_id):
         rows = response.json()
         if not isinstance(rows, list):
             raise ValueError("Ugyldigt månedsskema")
-        choices = [(row["date"], row["meal"]) for row in rows]
-        if any(not isinstance(day, str) or meal not in MEALS for day, meal in choices):
+        choices = [(row["date"], row["meal"], row["locked"]) for row in rows]
+        if any(
+            not isinstance(day, str) or not isinstance(locked, bool)
+            or (meal not in MEALS and not (locked and meal is None))
+            for day, meal, locked in choices
+        ):
             raise ValueError("Ugyldigt dagsvalg i månedsskemaet")
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         st.error("Kunne ikke hente månedsskemaet.")
         return
 
-    for choice_date, meal in choices:
+    for choice_date, meal, locked in choices:
+        date_column, meal_column = st.columns([1, 2], vertical_alignment="center")
+        date_column.write(choice_date)
+        if locked:
+            with meal_column, st.container(horizontal=True, gap="xsmall", vertical_alignment="center"):
+                st.write("Historik mangler" if meal is None else meal)
+                st.caption("Låst")
+            continue
+
         key = f"meal_{employee_id}_{choice_date}"
         # Flask kan have beregnet et nyt valg efter en ændring af standardportionen.
         if st.session_state.get(key) != meal:
             st.session_state[key] = meal
 
-        date_column, meal_column = st.columns([1, 2], vertical_alignment="center")
-        date_column.write(choice_date)
         meal_column.selectbox(
             f"Frokostvalg for {choice_date}",
             MEALS,
