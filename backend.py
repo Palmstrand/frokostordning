@@ -1,5 +1,7 @@
 import sqlite3
+from calendar import monthrange
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 
 from flask import Flask, request
@@ -117,24 +119,30 @@ def remove_employee(employee_id):
     return "", 204
 
 
+def read_preferences(connection, employee_id):
+    row = connection.execute("""
+        SELECT preferences.participation, preferences.default_meal
+        FROM employees
+        LEFT JOIN employee_preferences AS preferences ON preferences.employee_id = employees.id
+        WHERE employees.id = ? AND employees.active = 1
+    """, (employee_id,)).fetchone()
+    if row is None:
+        return None
+    if row[0] is None:
+        return DEFAULT_PREFERENCES
+    return {"participation": row[0], "default_meal": row[1]}
+
+
 @app.get(PREFERENCES_ROUTE)
 def get_preferences(employee_id):
     if employee_id > MAX_SQLITE_ID:
         return {"error": "Medarbejderen findes ikke"}, 404
 
     with closing(connect_db()) as connection:
-        row = connection.execute("""
-            SELECT preferences.participation, preferences.default_meal
-            FROM employees
-            LEFT JOIN employee_preferences AS preferences ON preferences.employee_id = employees.id
-            WHERE employees.id = ? AND employees.active = 1
-        """, (employee_id,)).fetchone()
-
-    if row is None:
+        preferences = read_preferences(connection, employee_id)
+    if preferences is None:
         return {"error": "Medarbejderen findes ikke"}, 404
-    if row[0] is None:
-        return DEFAULT_PREFERENCES
-    return {"participation": row[0], "default_meal": row[1]}
+    return preferences
 
 
 @app.put(PREFERENCES_ROUTE)
@@ -169,6 +177,38 @@ def save_preferences(employee_id):
     return {"participation": participation, "default_meal": default_meal}
 
 
+@app.get("/employees/<int:employee_id>/months/<month>")
+def get_employee_month(employee_id, month):
+    try:
+        first_day = date.fromisoformat(f"{month}-01")
+    except ValueError:
+        return {"error": "Måneden skal være en gyldig måned i formatet YYYY-MM"}, 400
+    if employee_id > MAX_SQLITE_ID:
+        return {"error": "Medarbejderen findes ikke"}, 404
+
+    last_day = first_day.replace(day=monthrange(first_day.year, first_day.month)[1])
+    with closing(connect_db()) as connection:
+        preferences = read_preferences(connection, employee_id)
+        if preferences is None:
+            return {"error": "Medarbejderen findes ikke"}, 404
+        saved_meals = dict(connection.execute("""
+            SELECT date, meal FROM daily_choices
+            WHERE employee_id = ? AND date BETWEEN ? AND ?
+        """, (employee_id, first_day.isoformat(), last_day.isoformat())))
+
+    default_meal = "Ingen frokost"
+    if preferences["participation"] == "Fast med":
+        default_meal = preferences["default_meal"]
+
+    days = []
+    for day in range(1, last_day.day + 1):
+        current_date = first_day.replace(day=day)
+        if current_date.weekday() < 5:
+            date_text = current_date.isoformat()
+            days.append({"date": date_text, "meal": saved_meals.get(date_text, default_meal)})
+    return days
+
+
 @app.get("/weeks/2026-12-07")
 def get_example_week():
     with closing(connect_db()) as connection:
@@ -187,14 +227,25 @@ def get_example_week():
     }
 
 
-@app.put("/employees/1/choices/2026-12-07")
-def save_example_choice():
+@app.put("/employees/<int:employee_id>/choices/<choice_date>")
+def save_daily_choice(employee_id, choice_date):
+    try:
+        day = date.fromisoformat(choice_date)
+        if day.isoformat() != choice_date:
+            raise ValueError("Datoen har forkert format")
+    except ValueError:
+        return {"error": "Datoen skal være en gyldig dato i formatet YYYY-MM-DD"}, 400
+    if day.weekday() >= 5:
+        return {"error": "Dagsvalg kan kun gemmes på hverdage"}, 400
+    if employee_id > MAX_SQLITE_ID:
+        return {"error": "Medarbejderen findes ikke"}, 404
+
     data = request.get_json(silent=True)
     meal = data.get("meal") if isinstance(data, dict) else None
 
     with closing(connect_db()) as connection, connection:
         connection.execute("BEGIN IMMEDIATE")
-        if not employee_is_active(connection, DEMO_EMPLOYEE_ID):
+        if not employee_is_active(connection, employee_id):
             return {"error": "Medarbejderen findes ikke"}, 404
 
         if meal not in ("Dagens ret", "Vegetar", "Pescetar", "Ingen frokost"):
@@ -204,6 +255,6 @@ def save_example_choice():
             INSERT INTO daily_choices (employee_id, date, meal)
             VALUES (?, ?, ?)
             ON CONFLICT (employee_id, date) DO UPDATE SET meal = excluded.meal
-        """, (DEMO_EMPLOYEE_ID, EXAMPLE_DATE, meal))
+        """, (employee_id, choice_date, meal))
 
     return {"meal": meal}
