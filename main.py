@@ -1,13 +1,14 @@
-import csv
 from datetime import datetime, timedelta
 from html import escape
-from io import BytesIO, StringIO
+from io import BytesIO
 from zoneinfo import ZoneInfo
 
 import httpx
 import streamlit as st
 from PIL import Image, ImageOps
 from werkzeug.http import parse_options_header
+
+from backend.orders import employee_orders_csv, portion_orders_csv
 
 FLASK_URL = "http://127.0.0.1:5001"
 MEALS = ("Dagens ret", "Vegetar", "Pescetar", "Ingen frokost")
@@ -21,7 +22,9 @@ PARTICIPATION_OPTIONS = ("Fast med", "Tilmeld selv")
 DEFAULT_MEALS = ("Dagens ret", "Vegetar", "Pescetar")
 MAX_MONTH_OFFSET = 3
 MAX_MENU_IMAGES = 4
-MENU_IMAGE_LIMIT_MESSAGE = "Du kan højst tilføje 4 billeder. Slet et billede for at tilføje et nyt."
+MENU_IMAGE_LIMIT_MESSAGE = (
+    "Du kan højst tilføje 4 billeder. Slet et billede for at tilføje et nyt."
+)
 
 st.title("Frokostordning")
 
@@ -31,7 +34,9 @@ with st.bottom:
             response = httpx.get(f"{FLASK_URL}/health", timeout=3.0)
             response.raise_for_status()
         except httpx.HTTPError:
-            st.error("Kunne ikke hente svar fra Flask. Tjek, at serveren kører på port 5001.")
+            st.error(
+                "Kunne ikke hente svar fra Flask. Tjek, at serveren kører på port 5001."
+            )
         else:
             st.success(f"Flask svarer: {response.json()['status']}")
 
@@ -47,7 +52,10 @@ def save_meal(employee_id, choice_date, key, confirmed_meal):
         response.raise_for_status()
     except httpx.HTTPError as error:
         st.session_state[key] = confirmed_meal
-        if isinstance(error, httpx.HTTPStatusError) and error.response.status_code == 409:
+        if (
+            isinstance(error, httpx.HTTPStatusError)
+            and error.response.status_code == 409
+        ):
             message = "Bestillingsfristen er udløbet"
         else:
             message = f"Kunne ikke gemme frokostvalget for {choice_date}."
@@ -71,7 +79,10 @@ def show_preferences(employee_id):
             preferences = response.json()
             participation = preferences["participation"]
             default_meal = preferences["default_meal"]
-            if participation not in PARTICIPATION_OPTIONS or default_meal not in DEFAULT_MEALS:
+            if (
+                participation not in PARTICIPATION_OPTIONS
+                or default_meal not in DEFAULT_MEALS
+            ):
                 raise ValueError("Ukendte standardvalg")
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
             st.session_state.pop("preferences_employee_id", None)
@@ -83,8 +94,12 @@ def show_preferences(employee_id):
         st.session_state.preferences_employee_id = employee_id
 
     with st.form(f"preferences_{employee_id}"):
-        participation = st.selectbox("Deltagelse", PARTICIPATION_OPTIONS, key="preferences_participation")
-        default_meal = st.selectbox("Standardportion", DEFAULT_MEALS, key="preferences_default_meal")
+        participation = st.selectbox(
+            "Deltagelse", PARTICIPATION_OPTIONS, key="preferences_participation"
+        )
+        default_meal = st.selectbox(
+            "Standardportion", DEFAULT_MEALS, key="preferences_default_meal"
+        )
         submitted = st.form_submit_button("Gem standardvalg")
 
     if submitted:
@@ -114,7 +129,9 @@ def show_employee_creation():
         return
 
     try:
-        response = httpx.post(f"{FLASK_URL}/employees", json={"name": name.strip()}, timeout=3.0)
+        response = httpx.post(
+            f"{FLASK_URL}/employees", json={"name": name.strip()}, timeout=3.0
+        )
         response.raise_for_status()
     except httpx.HTTPError:
         st.error("Kunne ikke tilføje medarbejderen.")
@@ -166,8 +183,15 @@ def show_month_schedule(employee_id):
     st.write(month)
 
     with st.container(horizontal=True, gap="xsmall"):
-        st.button("Forrige måned", on_click=change_month, args=(-1,), disabled=offset == 0)
-        st.button("Næste måned", on_click=change_month, args=(1,), disabled=offset == MAX_MONTH_OFFSET)
+        st.button(
+            "Forrige måned", on_click=change_month, args=(-1,), disabled=offset == 0
+        )
+        st.button(
+            "Næste måned",
+            on_click=change_month,
+            args=(1,),
+            disabled=offset == MAX_MONTH_OFFSET,
+        )
 
     feedback = st.session_state.pop("meal_feedback", None)
     if feedback is not None:
@@ -179,14 +203,17 @@ def show_month_schedule(employee_id):
                 st.error(error_message)
 
     try:
-        response = httpx.get(f"{FLASK_URL}/employees/{employee_id}/months/{month}", timeout=3.0)
+        response = httpx.get(
+            f"{FLASK_URL}/employees/{employee_id}/months/{month}", timeout=3.0
+        )
         response.raise_for_status()
         rows = response.json()
         if not isinstance(rows, list):
-            raise ValueError("Ugyldigt månedsskema")
+            raise TypeError("Ugyldigt månedsskema")
         choices = [(row["date"], row["meal"], row["locked"]) for row in rows]
         if any(
-            not isinstance(day, str) or not isinstance(locked, bool)
+            not isinstance(day, str)
+            or not isinstance(locked, bool)
             or (meal not in MEALS and not (locked and meal is None))
             for day, meal, locked in choices
         ):
@@ -199,7 +226,12 @@ def show_month_schedule(employee_id):
         date_column, meal_column = st.columns([1, 2], vertical_alignment="center")
         date_column.write(choice_date)
         if locked:
-            with meal_column, st.container(horizontal=True, gap="xsmall", vertical_alignment="center"):
+            with (
+                meal_column,
+                st.container(
+                    horizontal=True, gap="xsmall", vertical_alignment="center"
+                ),
+            ):
                 st.write("Historik mangler" if meal is None else meal)
                 st.caption("Låst")
             continue
@@ -223,30 +255,33 @@ def show_month_schedule(employee_id):
 def show_week_orders():
     st.subheader("Ugens bestillinger")
     today = datetime.now(ZoneInfo("Europe/Copenhagen")).date()
-    selected_date = st.date_input("Dato i ugen", value=today, format="DD-MM-YYYY", key="order_week_date")
+    selected_date = st.date_input(
+        "Dato i ugen", value=today, format="DD-MM-YYYY", key="order_week_date"
+    )
     monday = selected_date - timedelta(days=selected_date.weekday())
     friday = monday + timedelta(days=4)
     st.write(f"{monday.isoformat()} – {friday.isoformat()}")
 
     try:
-        response = httpx.get(f"{FLASK_URL}/orders/weeks/{monday.isoformat()}", timeout=3.0)
+        response = httpx.get(
+            f"{FLASK_URL}/orders/weeks/{monday.isoformat()}", timeout=3.0
+        )
         response.raise_for_status()
         week = response.json()
         day_rows = week["days"]
         days = [day["date"] for day in day_rows]
-        if days != [(monday + timedelta(days=offset)).isoformat() for offset in range(5)]:
+        if days != [
+            (monday + timedelta(days=offset)).isoformat() for offset in range(5)
+        ]:
             raise ValueError("Ugyldig ugeoversigt")
 
         missing_days = {day["date"] for day in day_rows if day["history_missing"]}
         headings = {day: f"{day} *" if day in missing_days else day for day in days}
         employees = []
-        csv_file = StringIO(newline="")
-        writer = csv.writer(csv_file)
-        writer.writerow(["Medarbejder", *days])
+        employee_csv = employee_orders_csv(days, week["employees"])
         for employee in week["employees"]:
             name = employee["name"]
             meals = [employee["meals"].get(day) for day in days]
-            writer.writerow([name, *meals])
 
             row = {"Medarbejder": name}
             for day, meal in zip(days, meals):
@@ -256,7 +291,10 @@ def show_week_orders():
             employees.append(row)
 
         portions = [
-            {"Portion": meal, **{headings[day["date"]]: day["portions"][meal] for day in day_rows}}
+            {
+                "Portion": meal,
+                **{headings[day["date"]]: day["portions"][meal] for day in day_rows},
+            }
             for meal in DEFAULT_MEALS
         ]
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
@@ -264,18 +302,16 @@ def show_week_orders():
         return
 
     if missing_days:
-        st.warning("Datoer markeret med (*) mangler historik. Portionstallene for de datoer kan være ufuldstændige.")
+        st.warning(
+            "Datoer markeret med (*) mangler historik. Portionstallene for de datoer kan være ufuldstændige."
+        )
 
     st.markdown("**Portioner pr. dag**")
     st.dataframe(portions, hide_index=True)
 
-    portions_csv = StringIO(newline="")
-    portions_writer = csv.DictWriter(portions_csv, fieldnames=["Portion", *headings.values()])
-    portions_writer.writeheader()
-    portions_writer.writerows(portions)
     st.download_button(
         "Download CSV med portionstal",
-        data=portions_csv.getvalue(),
+        data=portion_orders_csv(headings.values(), portions),
         file_name=f"portionstal-{monday.isoformat()}.csv",
         mime="text/csv",
         on_click="ignore",
@@ -288,7 +324,7 @@ def show_week_orders():
 
     st.download_button(
         "Download CSV",
-        data=csv_file.getvalue(),
+        data=employee_csv,
         file_name=f"bestillingsoversigt-{monday.isoformat()}.csv",
         mime="text/csv",
         on_click="ignore",
@@ -297,7 +333,9 @@ def show_week_orders():
 
 def rotate_menu_image(slot, angle):
     try:
-        response = httpx.patch(f"{FLASK_URL}/menu/{slot}", json={"angle": angle}, timeout=3.0)
+        response = httpx.patch(
+            f"{FLASK_URL}/menu/{slot}", json={"angle": angle}, timeout=3.0
+        )
         response.raise_for_status()
     except httpx.HTTPError:
         st.error("Kunne ikke dreje menubilledet.")
@@ -306,7 +344,11 @@ def rotate_menu_image(slot, angle):
 
 
 def show_menu_file(slot, menu, number):
-    label = f"Billede {number}" if menu.headers.get("Content-Type") == "image/jpeg" else f"PDF {number}"
+    label = (
+        f"Billede {number}"
+        if menu.headers.get("Content-Type") == "image/jpeg"
+        else f"PDF {number}"
+    )
     st.markdown(f"**{label}**")
     if menu.headers.get("Content-Type") == "image/jpeg":
         try:
@@ -323,7 +365,9 @@ def show_menu_file(slot, menu, number):
                 if st.button("Drej til højre", key=f"rotate_right_{slot}"):
                     rotate_menu_image(slot, 90)
     elif menu.headers.get("Content-Type") == "application/pdf":
-        _, disposition = parse_options_header(menu.headers.get("Content-Disposition", ""))
+        _, disposition = parse_options_header(
+            menu.headers.get("Content-Disposition", "")
+        )
         st.download_button(
             "Hent menu som PDF",
             data=menu.content,
@@ -375,14 +419,16 @@ def show_menu():
         st.error("Kunne ikke hente menuen.")
         return
 
-    image_count = sum(menu.headers.get("Content-Type") == "image/jpeg" for _, menu in menus)
+    image_count = sum(
+        menu.headers.get("Content-Type") == "image/jpeg" for _, menu in menus
+    )
     st.write(f"{image_count} af {MAX_MENU_IMAGES} billeder")
     if menus:
-        for index, (slot, menu) in enumerate(menus):
-            if index % 2 == 0:
-                columns = st.columns(2)
-            with columns[index % 2]:
-                show_menu_file(slot, menu, index + 1)
+        for start in range(0, len(menus), 2):
+            columns = st.columns(2)
+            for index, (slot, menu) in enumerate(menus[start : start + 2]):
+                with columns[index]:
+                    show_menu_file(slot, menu, start + index + 1)
     else:
         st.info("Der er endnu ikke uploadet en menu")
 
@@ -392,12 +438,23 @@ def show_menu():
             st.write(MENU_IMAGE_LIMIT_MESSAGE)
         return
 
-    selected_file = st.file_uploader("Vælg en menufil", type=("jpg", "jpeg", "pdf"), key="menu_file")
-    if st.button("Upload menu", disabled=selected_file is None) and selected_file is not None:
+    selected_file = st.file_uploader(
+        "Vælg en menufil", type=("jpg", "jpeg", "pdf"), key="menu_file"
+    )
+    if (
+        st.button("Upload menu", disabled=selected_file is None)
+        and selected_file is not None
+    ):
         try:
             response = httpx.post(
                 f"{FLASK_URL}/menus",
-                files={"file": (selected_file.name, selected_file.getvalue(), selected_file.type)},
+                files={
+                    "file": (
+                        selected_file.name,
+                        selected_file.getvalue(),
+                        selected_file.type,
+                    )
+                },
                 timeout=3.0,
             )
             response.raise_for_status()
@@ -407,7 +464,11 @@ def show_menu():
             except ValueError:
                 problem = None
             message = problem.get("error") if isinstance(problem, dict) else None
-            st.error(message if isinstance(message, str) and message.strip() else "Kunne ikke uploade menuen.")
+            st.error(
+                message
+                if isinstance(message, str) and message.strip()
+                else "Kunne ikke uploade menuen."
+            )
         except httpx.RequestError:
             st.error("Kunne ikke uploade menuen.")
         else:
@@ -431,10 +492,13 @@ def show_food_ordering():
         st.success(f"{removed_name} er fjernet.")
 
     employee_id = None
+    employee_names = {}
     try:
         response = httpx.get(f"{FLASK_URL}/employees", timeout=3.0)
         response.raise_for_status()
-        employee_names = {employee["id"]: employee["name"] for employee in response.json()}
+        employee_names = {
+            employee["id"]: employee["name"] for employee in response.json()
+        }
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         st.error("Kunne ikke hente medarbejderlisten fra Flask.")
     else:
@@ -459,8 +523,14 @@ def show_food_ordering():
 
     with st.container(horizontal=True, gap="xsmall"):
         if st.button("Tilføj medarbejder"):
-            st.session_state.show_employee_form = not st.session_state.get("show_employee_form", False)
-        if st.button("Fjern medarbejder", key=f"remove_{employee_id}", disabled=employee_id is None):
+            st.session_state.show_employee_form = not st.session_state.get(
+                "show_employee_form", False
+            )
+        if st.button(
+            "Fjern medarbejder",
+            key=f"remove_{employee_id}",
+            disabled=employee_id is None,
+        ):
             st.session_state.remove_employee_id = employee_id
 
     if st.session_state.get("show_employee_form"):
@@ -483,10 +553,13 @@ def show_food_ordering():
         show_preferences(employee_id)
         show_month_schedule(employee_id)
 
+
 menu_page = st.Page(show_menu, title="Menu", url_path="menu")
-navigation = st.navigation([
-    st.Page(show_food_ordering, title="Bestil mad", default=True),
-    st.Page(show_week_orders, title="Bestillinger", url_path="bestillinger"),
-    menu_page,
-])
+navigation = st.navigation(
+    [
+        st.Page(show_food_ordering, title="Bestil mad", default=True),
+        st.Page(show_week_orders, title="Bestillinger", url_path="bestillinger"),
+        menu_page,
+    ]
+)
 navigation.run()
