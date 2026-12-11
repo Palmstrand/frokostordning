@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -5,11 +6,18 @@ from pathlib import Path
 from .employees import DEMO_EMPLOYEE_ID, DEMO_EMPLOYEE_NAME
 from .orders import current_order_time, first_order_day
 
-DB_PATH = Path(__file__).resolve().parent.parent / "frokostordning.sqlite3"
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+if (PROJECT_ROOT / "pyproject.toml").is_file():
+    DEFAULT_DB_PATH = PROJECT_ROOT / "frokostordning.sqlite3"
+else:
+    DEFAULT_DB_PATH = Path.home() / ".frokostordning" / "frokostordning.sqlite3"
+
+DB_PATH = Path(os.environ.get("FROKOST_DB_PATH", DEFAULT_DB_PATH)).expanduser()
 MAX_SQLITE_ID = 2**63 - 1
 
 
 def connect_db():
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(DB_PATH)
     connection.execute("""
         CREATE TABLE IF NOT EXISTS daily_choices (

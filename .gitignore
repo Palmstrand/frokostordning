@@ -9,3 +9,8 @@ wheels/
 # Virtual environments
 .venv
 /frokostordning.sqlite3*
+
+# Local configuration
+.env
+.env.*
+!.env.example

@@ -1,0 +1,428 @@
+openapi: 3.0.3
+info:
+  title: Frokostordning API
+  version: "0.1.0"
+  description: Kald til medarbejdere, frokostbestillinger og den fælles menu.
+tags:
+  - name: Drift
+  - name: Medarbejdere
+  - name: Bestillinger
+  - name: Menu
+
+paths:
+  /health:
+    get:
+      tags: [Drift]
+      summary: Tjek om Flask svarer
+      responses:
+        "200":
+          description: Flask kører.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, enum: [ok]}
+
+  /employees:
+    get:
+      tags: [Medarbejdere]
+      summary: Hent aktive medarbejdere
+      responses:
+        "200":
+          description: Medarbejdere sorteret efter id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items: {$ref: "#/components/schemas/Employee"}
+    post:
+      tags: [Medarbejdere]
+      summary: Opret en medarbejder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string, minLength: 1, example: Bolette}
+      responses:
+        "201":
+          description: Medarbejderen er oprettet.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Employee"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+
+  /employees/{employee_id}:
+    parameters:
+      - $ref: "#/components/parameters/EmployeeId"
+    delete:
+      tags: [Medarbejdere]
+      summary: Markér en medarbejder som inaktiv
+      responses:
+        "204": {description: Medarbejderen er fjernet fra den aktive liste.}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /employees/{employee_id}/preferences:
+    parameters:
+      - $ref: "#/components/parameters/EmployeeId"
+    get:
+      tags: [Medarbejdere]
+      summary: Hent medarbejderens standardvalg
+      responses:
+        "200": {$ref: "#/components/responses/Preferences"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    put:
+      tags: [Medarbejdere]
+      summary: Gem deltagelse og standardportion samlet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Preferences"}
+      responses:
+        "200": {$ref: "#/components/responses/Preferences"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /employees/{employee_id}/months/{month}:
+    parameters:
+      - $ref: "#/components/parameters/EmployeeId"
+      - name: month
+        in: path
+        required: true
+        schema: {type: string, pattern: '^[0-9]{4}-(0[1-9]|1[0-2])$', example: "2026-12"}
+    get:
+      tags: [Bestillinger]
+      summary: Hent månedsskemaet for en medarbejder
+      responses:
+        "200":
+          description: Én række pr. hverdag. Måltidet kan være null, hvis der mangler historik.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [date, meal, locked]
+                  properties:
+                    date: {type: string, format: date}
+                    meal: {$ref: "#/components/schemas/NullableMeal"}
+                    locked: {type: boolean}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+  /employees/{employee_id}/choices/{choice_date}:
+    parameters:
+      - $ref: "#/components/parameters/EmployeeId"
+      - name: choice_date
+        in: path
+        required: true
+        description: En hverdag i formatet YYYY-MM-DD.
+        schema: {type: string, format: date}
+    put:
+      tags: [Bestillinger]
+      summary: Gem ét dagsvalg
+      description: Dagsvalget låses kl. 14.00 dansk tid kalenderdagen før.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/DailyChoice"}
+      responses:
+        "200":
+          description: Det gemte valg.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/DailyChoice"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409":
+          description: Bestillingsfristen er udløbet.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Error"}
+
+  /orders/weeks/{week_start}:
+    parameters:
+      - name: week_start
+        in: path
+        required: true
+        description: Ugens mandag i formatet YYYY-MM-DD.
+        schema: {type: string, format: date, example: "2026-12-07"}
+    get:
+      tags: [Bestillinger]
+      summary: Hent ugens bestillinger og portionstal
+      responses:
+        "200":
+          description: Fem hverdage med portionstal og medarbejdernes valg pr. dato.
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/WeekOrders"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+
+  /weeks/2026-12-07:
+    get:
+      tags: [Bestillinger]
+      summary: Hent det oprindelige eksempel for Rasmus
+      responses:
+        "200":
+          description: Eksempelugens startdato og Rasmus' valg den 7. december.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [week_start, choices]
+                properties:
+                  week_start: {type: string, format: date, example: "2026-12-07"}
+                  choices:
+                    type: array
+                    items:
+                      type: object
+                      required: [employee, date, meal]
+                      properties:
+                        employee: {type: string, example: Rasmus}
+                        date: {type: string, format: date, example: "2026-12-07"}
+                        meal: {$ref: "#/components/schemas/Meal"}
+
+  /menus:
+    get:
+      tags: [Menu]
+      summary: Hent listen over menufiler
+      responses:
+        "200":
+          description: Filernes id og indholdstype sorteret efter id.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  required: [id, content_type]
+                  properties:
+                    id: {type: integer, example: 1}
+                    content_type: {$ref: "#/components/schemas/MenuType"}
+    post:
+      tags: [Menu]
+      summary: Tilføj en menufil
+      description: JPEG og PDF har hver en grænse på fire filer.
+      requestBody: {$ref: "#/components/requestBodies/MenuUpload"}
+      responses:
+        "201":
+          description: Filen er tilføjet med et nyt id.
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: "#/components/schemas/StoredMenu"
+                  - type: object
+                    required: [id]
+                    properties:
+                      id: {type: integer, example: 1}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/MenuLimit"}
+        "413": {$ref: "#/components/responses/FileTooLarge"}
+
+  /menu:
+    get:
+      tags: [Menu]
+      summary: Hent menufilen med id 1
+      responses:
+        "200": {$ref: "#/components/responses/MenuFile"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    put:
+      tags: [Menu]
+      summary: Gem eller erstat menufilen med id 1
+      requestBody: {$ref: "#/components/requestBodies/MenuUpload"}
+      responses:
+        "200": {$ref: "#/components/responses/SavedMenu"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "409": {$ref: "#/components/responses/MenuLimit"}
+        "413": {$ref: "#/components/responses/FileTooLarge"}
+
+  /menu/{slot}:
+    parameters:
+      - name: slot
+        in: path
+        required: true
+        description: Menufilens id fra GET /menus.
+        schema: {type: integer, minimum: 1, example: 1}
+    get:
+      tags: [Menu]
+      summary: Hent en menufil
+      responses:
+        "200": {$ref: "#/components/responses/MenuFile"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    put:
+      tags: [Menu]
+      summary: Gem eller erstat en menufil på det valgte id
+      requestBody: {$ref: "#/components/requestBodies/MenuUpload"}
+      responses:
+        "200": {$ref: "#/components/responses/SavedMenu"}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+        "409": {$ref: "#/components/responses/MenuLimit"}
+        "413": {$ref: "#/components/responses/FileTooLarge"}
+    patch:
+      tags: [Menu]
+      summary: Drej et JPEG-billede 90 grader
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [angle]
+              properties:
+                angle: {type: integer, enum: [-90, 90], example: 90}
+      responses:
+        "204": {description: Billedets rotation er opdateret.}
+        "400": {$ref: "#/components/responses/BadRequest"}
+        "404": {$ref: "#/components/responses/NotFound"}
+    delete:
+      tags: [Menu]
+      summary: Slet én menufil
+      responses:
+        "204": {description: Filen er slettet.}
+        "404": {$ref: "#/components/responses/NotFound"}
+
+components:
+  parameters:
+    EmployeeId:
+      name: employee_id
+      in: path
+      required: true
+      schema: {type: integer, example: 1}
+
+  requestBodies:
+    MenuUpload:
+      required: true
+      description: Én JPEG- eller PDF-fil på højst 5 MiB.
+      content:
+        multipart/form-data:
+          schema:
+            type: object
+            required: [file]
+            properties:
+              file: {type: string, format: binary}
+
+  responses:
+    BadRequest:
+      description: Forespørgslen har ugyldige eller manglende værdier.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    NotFound:
+      description: Medarbejderen eller menufilen findes ikke.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    MenuLimit:
+      description: Grænsen for den valgte filtype er nået.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    FileTooLarge:
+      description: Uploaden overskrider størrelsesgrænsen.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Error"}
+    Preferences:
+      description: Medarbejderens standardvalg.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/Preferences"}
+    SavedMenu:
+      description: Filen er gemt.
+      content:
+        application/json:
+          schema: {$ref: "#/components/schemas/StoredMenu"}
+    MenuFile:
+      description: Filens indhold.
+      headers:
+        X-Menu-Rotation:
+          description: Gemt rotation i grader.
+          schema: {type: integer, example: 90}
+      content:
+        image/jpeg:
+          schema: {type: string, format: binary}
+        application/pdf:
+          schema: {type: string, format: binary}
+
+  schemas:
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error: {type: string}
+    Employee:
+      type: object
+      required: [id, name]
+      properties:
+        id: {type: integer, example: 1}
+        name: {type: string, example: Rasmus}
+    Preferences:
+      type: object
+      required: [participation, default_meal]
+      properties:
+        participation: {type: string, enum: [Fast med, Tilmeld selv], example: Tilmeld selv}
+        default_meal: {type: string, enum: [Dagens ret, Vegetar, Pescetar], example: Dagens ret}
+    Meal:
+      type: string
+      enum: [Dagens ret, Vegetar, Pescetar, Ingen frokost]
+      example: Vegetar
+    NullableMeal:
+      type: string
+      nullable: true
+      enum: [Dagens ret, Vegetar, Pescetar, Ingen frokost, null]
+    DailyChoice:
+      type: object
+      required: [meal]
+      properties:
+        meal: {$ref: "#/components/schemas/Meal"}
+    WeekOrders:
+      type: object
+      required: [week_start, days, employees]
+      properties:
+        week_start: {type: string, format: date}
+        days:
+          type: array
+          items:
+            type: object
+            required: [date, locked, history_missing, portions]
+            properties:
+              date: {type: string, format: date}
+              locked: {type: boolean}
+              history_missing: {type: boolean}
+              portions:
+                type: object
+                required: [Dagens ret, Vegetar, Pescetar]
+                properties:
+                  Dagens ret: {type: integer, minimum: 0}
+                  Vegetar: {type: integer, minimum: 0}
+                  Pescetar: {type: integer, minimum: 0}
+        employees:
+          type: array
+          items:
+            allOf:
+              - $ref: "#/components/schemas/Employee"
+              - type: object
+                required: [meals]
+                properties:
+                  meals:
+                    type: object
+                    description: Datoer som nøgler og måltider som værdier.
+                    additionalProperties: {$ref: "#/components/schemas/NullableMeal"}
+    MenuType:
+      type: string
+      enum: [image/jpeg, application/pdf]
+    StoredMenu:
+      type: object
+      required: [filename, content_type]
+      properties:
+        filename: {type: string, example: menu.jpg}
+        content_type: {$ref: "#/components/schemas/MenuType"}
