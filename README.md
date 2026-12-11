@@ -6,11 +6,11 @@ Frokostordning er et Python-eksamensprojekt, der samler medarbejdernes frokostva
 
 | Side | Funktion |
 | --- | --- |
-| **Bestil mad** | Vælg en medarbejder, og redigér frokostvalg for hverdage i månedsskemaet. Her kan du også gemme standardvalg og administrere medarbejdere. |
-| **Bestillinger** | Se ugens frokostbestillinger, og hent en CSV-fil for den valgte uge. |
-| **Menu** | Upload og se menubilleder. Du kan også åbne siden via **Se menu** på startsiden. |
+| **Bestil mad** | Vælg en medarbejder, se månedsskemaet, og ret dagsvalg frem til bestillingsfristen. Her kan du også gemme standardvalg og administrere medarbejdere. |
+| **Bestillinger** | Se ugens frokostvalg og portionstal. Download begge oversigter som CSV. |
+| **Menu** | Upload JPEG eller PDF. Vis, drej og slet billeder enkeltvis. Menuen kan rumme op til fire billeder og åbnes også via **Se menu** på startsiden. |
 
-Medarbejdere kan vælge **Fast med** eller **Tilmeld selv**. For medarbejdere, der er fast med, udfyldes hverdage med deres standardret. Et gemt valg for en bestemt dag har altid forrang.
+Medarbejdere kan vælge **Fast med** eller **Tilmeld selv**. På åbne dage har et gemt dagsvalg forrang. Uden et dagsvalg får medarbejdere, der er fast med, deres standardportion, mens selvtilmeldere får **Ingen frokost**. Fristen er kl. 14.00 dansk tid kalenderdagen før. Derefter låses dagen, og ordningen bruger den endelige bestilling fra historikken, når den findes.
 
 ## Kør lokalt
 
@@ -23,7 +23,8 @@ uv run frokostordning
 ```
 
 Streamlit åbner en fane i din standardbrowser, når appen er klar. Du kan også åbne [http://127.0.0.1:8501](http://127.0.0.1:8501) manuelt. Stop begge servere med Ctrl+C.
-Hvis en port er optaget, kan du vælge en anden med miljøvariablen `FROKOST_API_PORT` for Flask eller `STREAMLIT_SERVER_PORT` for Streamlit.
+
+Se mulighederne med `uv run frokostordning --help`. Hvis portene er optaget, kan du fx køre `uv run frokostordning --api-port 5002 --streamlit-port 8502` og åbne [http://127.0.0.1:8502](http://127.0.0.1:8502). Du kan også sætte miljøvariablerne `FROKOST_API_PORT` og `STREAMLIT_SERVER_PORT`. Flagene har forrang.
 
 ### Start serverne separat ved fejlsøgning
 
@@ -40,7 +41,7 @@ Start Streamlit i en anden terminal, mens Flask kører.
 uv run streamlit run main.py
 ```
 
-Åbn den lokale adresse, som Streamlit viser i terminalen.
+Åbn den lokale adresse, som Streamlit viser i terminalen. Streamlit bruger Flask på `http://127.0.0.1:5001` som standard. Hvis Flask kører på en anden adresse, kan du sætte `FROKOST_API_URL`, før du starter Streamlit.
 
 ### API-dokumentation med Swagger
 
@@ -60,6 +61,21 @@ docker compose up --build
 
 Compose kører Flask og Streamlit hver for sig. Streamlit bruger `FROKOST_API_URL` til at kontakte Flask via servicenavnet `flask`. Flask bruger `FROKOST_DB_PATH` til at gemme SQLite-filen i volumet `frokostdata`. Docker starter med sin egen database. Dagsvalg og menufiler overlever, at containerne genskabes. Brug `docker compose down` til at stoppe og fjerne containerne og beholde volumet.
 
+## Installér fra en wheel
+
+Byg og installér pakken fra projektmappen.
+
+```bash
+uv build --wheel
+uv tool install --python 3.13 dist/frokostordning-0.1.0-py3-none-any.whl
+```
+
+Du kan nu køre `frokostordning` fra en anden mappe. Hvis terminalen ikke kan finde kommandoen, kan du køre `uv tool update-shell` og åbne en ny terminal.
+
+Den installerede app gemmer som standard i `~/.frokostordning/frokostordning.sqlite3`. Når du kører fra kildekoden, ligger filen i projektmappen. Sæt `FROKOST_DB_PATH` til en anden filsti, hvis du vil vælge database selv.
+
+Lokale `.env`-filer ignoreres af Git og holdes ude af Docker-imaget.
+
 ## Kør tests
 
 Kør API-testene fra projektmappen.
@@ -70,6 +86,13 @@ uv run python -m unittest discover -s tests -v
 
 Testene bruger Flasks testklient og en midlertidig SQLite-database. De tjekker `/health`, at et gemt dagsvalg vises i månedsskemaet, og at fristen kl. 14.00 afviser en ændring og bevarer det gemte valg.
 
+Kør Ruff og Pyright fra projektmappen.
+
+```bash
+uv run ruff check .
+uv run pyright
+```
+
 ## Projektstruktur
 
 - `main.py` indeholder Streamlit-brugerfladen. Den bruger HTTPX til at kalde Flask.
@@ -79,12 +102,7 @@ Testene bruger Flasks testklient og en midlertidig SQLite-database. De tjekker `
 - `backend/employees.py` indeholder medarbejderadministration og standardvalg.
 - `backend/menu.py` validerer og håndterer menufiler.
 - `backend/database.py` åbner SQLite-forbindelser og initialiserer tabellerne.
-- `pyproject.toml` beskriver projektet og dets afhængigheder.
-
-## UI/UX-polering
-
-På branchen `UI/UX_polish` er sidenavigationen implementeret. **Bestil mad** er startsiden, og **Bestillinger** og **Menu** har egne links i sidebaren.
-
-- [ ] Vis den valgte medarbejder med en stor overskrift over månedsskemaet.
-- [ ] Giv hvert frokostvalg sin egen farve i dropdownen og ved det valgte måltid.
-- [ ] Saml op til fire billeder under én menu. Tilføj sletning pr. billede, og vis en besked, når grænsen er nået.
+- `backend/openapi.yaml` beskriver API'et, som vises i Swagger UI.
+- `tests/test_api.py` afprøver Flask-ruter og bestillingsfristen.
+- `Dockerfile` og `compose.yaml` beskriver containerne og SQLite-volumet.
+- `pyproject.toml` beskriver pakken og dens afhængigheder. `uv.lock` låser de konkrete versioner.

@@ -20,11 +20,11 @@ class OrderLockedError(Exception):
     pass
 
 
-def current_order_time():
+def current_order_time() -> datetime:
     return datetime.now(COPENHAGEN)
 
 
-def is_order_locked(day, now=None):
+def is_order_locked(day: date, now: datetime | None = None) -> bool:
     if now is None:
         now = current_order_time()
     elif now.utcoffset() is None:
@@ -38,7 +38,7 @@ def is_order_locked(day, now=None):
     return local_now >= deadline
 
 
-def first_order_day(now):
+def first_order_day(now: datetime) -> date:
     # Historikken begynder ved den første hverdag, der stadig kan bestilles til.
     start = now.date()
     while start.weekday() >= 5 or is_order_locked(start, now):

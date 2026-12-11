@@ -1,3 +1,4 @@
+import argparse
 import os
 import socket
 import subprocess
@@ -47,10 +48,25 @@ def stop_processes(processes):
 
 
 def main():
+    parser = argparse.ArgumentParser(description="Start Flask og Streamlit til Frokostordning.")
+    parser.add_argument(
+        "--api-port",
+        type=int,
+        default=os.environ.get("FROKOST_API_PORT", "5001"),
+        help="Flasks port. Standard er 5001 eller FROKOST_API_PORT.",
+    )
+    parser.add_argument(
+        "--streamlit-port",
+        type=int,
+        default=os.environ.get("STREAMLIT_SERVER_PORT", "8501"),
+        help="Streamlits port. Standard er 8501 eller STREAMLIT_SERVER_PORT.",
+    )
+    args = parser.parse_args()
+
     processes: list[subprocess.Popen[bytes]] = []
     try:
-        api_port = int(os.environ.get("FROKOST_API_PORT", "5001"))
-        ui_port = int(os.environ.get("STREAMLIT_SERVER_PORT", "8501"))
+        api_port = args.api_port
+        ui_port = args.streamlit_port
         if not all(1 <= port <= 65535 for port in (api_port, ui_port)):
             raise ValueError("Portnumre skal ligge mellem 1 og 65535.")
         if api_port == ui_port:
