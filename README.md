@@ -42,6 +42,12 @@ uv run streamlit run main.py
 
 Åbn den lokale adresse, som Streamlit viser i terminalen.
 
+### API-dokumentation med Swagger
+
+Når Flask kører, kan du åbne [Swagger UI](http://127.0.0.1:5001/docs) og afprøve et kald med **Try it out**. Start fx med `GET /health`. Specifikationen kan også hentes som [OpenAPI-YAML](http://127.0.0.1:5001/openapi.yaml).
+
+Swagger UI henter sine browserfiler fra unpkg og kræver internetadgang. Kald fra dokumentationen bruger den kørende Flask-app, så gemning, upload og sletning påvirker den database, appen er startet med.
+
 ## Projektstruktur
 
 - `main.py` indeholder Streamlit-brugerfladen. Den bruger HTTPX til at kalde Flask.

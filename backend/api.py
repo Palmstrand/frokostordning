@@ -1,7 +1,7 @@
 from datetime import date
 from io import BytesIO
 
-from flask import Flask, request, send_file
+from flask import Flask, render_template, request, send_file, send_from_directory
 from werkzeug.exceptions import RequestEntityTooLarge
 
 from . import employees, menu, orders
@@ -19,6 +19,16 @@ def employee_not_found():
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/docs")
+def swagger_ui():
+    return render_template("swagger.html")
+
+
+@app.get("/openapi.yaml")
+def openapi_spec():
+    return send_from_directory(app.root_path, "openapi.yaml", mimetype="application/yaml")
 
 
 @app.get("/menu")
