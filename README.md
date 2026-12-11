@@ -1,0 +1,46 @@
+# Frokostordning
+
+Frokostordning er et Python-eksamensprojekt, der samler medarbejdernes frokostvalg, ugens bestillinger og menuen i én app.
+
+## Funktioner
+
+| Side | Funktion |
+| --- | --- |
+| **Bestil mad** | Vælg en medarbejder, og redigér frokostvalg for hverdage i månedsskemaet. Her kan du også gemme standardvalg og administrere medarbejdere. |
+| **Bestillinger** | Se ugens frokostbestillinger, og hent en CSV-fil for den valgte uge. |
+| **Menu** | Upload og se menubilleder. Du kan også åbne siden via **Se menu** på startsiden. |
+
+Medarbejdere kan vælge **Fast med** eller **Tilmeld selv**. For medarbejdere, der er fast med, udfyldes hverdage med deres standardret. Et gemt valg for en bestemt dag har altid forrang.
+
+## Kør lokalt
+
+Du skal have [uv](https://docs.astral.sh/uv/) installeret. Projektet bruger Python 3.13. Kør kommandoerne fra projektmappen.
+
+Start Flask i den første terminal:
+
+```bash
+uv sync
+uv run python backend.py
+```
+
+Start Streamlit i en anden terminal, mens Flask kører:
+
+```bash
+uv run streamlit run main.py
+```
+
+Åbn den lokale adresse, som Streamlit viser i terminalen.
+
+## Projektstruktur
+
+- `main.py` indeholder Streamlit-brugerfladen. Den bruger HTTPX til at kalde Flask.
+- `backend.py` indeholder Flask-API'et og gemmer data i SQLite.
+- `pyproject.toml` beskriver projektet og dets afhængigheder.
+
+## UI/UX-polering
+
+På branchen `UI/UX_polish` er sidenavigationen implementeret. **Bestil mad** er startsiden, og **Bestillinger** og **Menu** har egne links i sidebaren.
+
+- [ ] Vis den valgte medarbejder med en stor overskrift over månedsskemaet.
+- [ ] Giv hvert frokostvalg sin egen farve i dropdownen og ved det valgte måltid.
+- [ ] Saml op til fire billeder under én menu. Tilføj sletning pr. billede, og vis en besked, når grænsen er nået.

@@ -23,7 +23,7 @@ PREFERENCES_ROUTE = "/employees/<int:employee_id>/preferences"
 MAX_SQLITE_ID = 2**63 - 1
 COPENHAGEN = ZoneInfo("Europe/Copenhagen")
 MAX_MENU_BYTES = 5 * 1024 * 1024
-MAX_MENU_SLOTS = 4
+MAX_MENU_IMAGES = 4
 MENU_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".pdf": "application/pdf"}
 
 
@@ -65,31 +65,34 @@ def connect_db():
 
 
 def initialize_menus(connection):
-    table_info = "PRAGMA table_info(menu)"
-    if any(column[1] == "rotation" for column in connection.execute(table_info)):
+    table_sql = "SELECT sql FROM sqlite_master WHERE name = 'menu' AND type = 'table'"
+    schema = connection.execute(table_sql).fetchone()
+    if schema and "AUTOINCREMENT" in schema[0].upper():
         return
 
     with connection:
         connection.execute("BEGIN IMMEDIATE")
-        columns = [column[1] for column in connection.execute(table_info)]
-        if "rotation" in columns:
+        schema = connection.execute(table_sql).fetchone()
+        if schema and "AUTOINCREMENT" in schema[0].upper():
             return
-        if columns:
+        if schema:
+            columns = [column[1] for column in connection.execute("PRAGMA table_info(menu)")]
             connection.execute("ALTER TABLE menu RENAME TO previous_menu")
 
-        connection.execute(f"""
+        connection.execute("""
             CREATE TABLE menu (
-                id INTEGER PRIMARY KEY CHECK (id BETWEEN 1 AND {MAX_MENU_SLOTS}),
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
                 filename TEXT NOT NULL,
                 content_type TEXT NOT NULL,
                 content BLOB NOT NULL,
                 rotation INTEGER NOT NULL DEFAULT 0
             )
         """)
-        if columns:
-            connection.execute("""
-                INSERT INTO menu (id, filename, content_type, content)
-                SELECT id, filename, content_type, content FROM previous_menu
+        if schema:
+            rotation = "rotation" if "rotation" in columns else "0"
+            connection.execute(f"""
+                INSERT INTO menu (id, filename, content_type, content, rotation)
+                SELECT id, filename, content_type, content, {rotation} FROM previous_menu
             """)
             connection.execute("DROP TABLE previous_menu")
 
@@ -221,8 +224,8 @@ def health():
 @app.get("/menu")
 @app.get("/menu/<int:slot>")
 def get_menu(slot=1):
-    if not 1 <= slot <= MAX_MENU_SLOTS:
-        return {"error": "Menupladsen findes ikke"}, 404
+    if not 1 <= slot <= MAX_SQLITE_ID:
+        return {"error": "Menufilen findes ikke"}, 404
     with closing(connect_db()) as connection:
         row = connection.execute(
             "SELECT filename, content_type, content, rotation FROM menu WHERE id = ?", (slot,)
@@ -234,6 +237,13 @@ def get_menu(slot=1):
     response = send_file(BytesIO(content), mimetype=content_type, download_name=filename)
     response.headers["X-Menu-Rotation"] = str(rotation)
     return response
+
+
+@app.get("/menus")
+def list_menus():
+    with closing(connect_db()) as connection:
+        rows = connection.execute("SELECT id, content_type FROM menu ORDER BY id").fetchall()
+    return [{"id": menu_id, "content_type": content_type} for menu_id, content_type in rows]
 
 
 def is_valid_menu(content, content_type):
@@ -249,9 +259,11 @@ def is_valid_menu(content, content_type):
 
 @app.put("/menu")
 @app.put("/menu/<int:slot>")
+@app.post("/menus")
 def save_menu(slot=1):
-    if not 1 <= slot <= MAX_MENU_SLOTS:
-        return {"error": "Menupladsen findes ikke"}, 404
+    append = request.method == "POST"
+    if not append and not 1 <= slot <= MAX_SQLITE_ID:
+        return {"error": "Menufilen findes ikke"}, 404
     # Begræns også selve forespørgslen med plads til multipart-headerne.
     request.max_content_length = MAX_MENU_BYTES + 64 * 1024
     size_error = {"error": "Menufilen er for stor"}, 413
@@ -277,20 +289,54 @@ def save_menu(slot=1):
         return {"error": "Menufilen er tom eller ugyldig"}, 400
 
     with closing(connect_db()) as connection, connection:
-        connection.execute("""
-            INSERT INTO menu (id, filename, content_type, content)
-            VALUES (?, ?, ?, ?)
-            ON CONFLICT (id) DO UPDATE SET filename = excluded.filename,
-                content_type = excluded.content_type, content = excluded.content, rotation = 0
-        """, (slot, filename, content_type, content))
+        connection.execute("BEGIN IMMEDIATE")
+        current = None if append else connection.execute(
+            "SELECT content_type FROM menu WHERE id = ?", (slot,)
+        ).fetchone()
+        if current is None or current[0] != content_type:
+            count = connection.execute(
+                "SELECT COUNT(*) FROM menu WHERE content_type = ?", (content_type,)
+            ).fetchone()[0]
+            if count >= MAX_MENU_IMAGES:
+                message = "Du kan højst tilføje 4 billeder. Slet et billede for at tilføje et nyt."
+                if content_type == "application/pdf":
+                    message = "Du kan højst tilføje 4 PDF-filer."
+                return {"error": message}, 409
 
+        if append:
+            result = connection.execute(
+                "INSERT INTO menu (filename, content_type, content) VALUES (?, ?, ?)",
+                (filename, content_type, content),
+            )
+            menu_id = result.lastrowid
+        else:
+            connection.execute("""
+                INSERT INTO menu (id, filename, content_type, content)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT (id) DO UPDATE SET filename = excluded.filename,
+                    content_type = excluded.content_type, content = excluded.content, rotation = 0
+            """, (slot, filename, content_type, content))
+
+    if append:
+        return {"id": menu_id, "filename": filename, "content_type": content_type}, 201
     return {"filename": filename, "content_type": content_type}
+
+
+@app.delete("/menu/<int:slot>")
+def delete_menu(slot):
+    if not 1 <= slot <= MAX_SQLITE_ID:
+        return {"error": "Menufilen findes ikke"}, 404
+    with closing(connect_db()) as connection, connection:
+        result = connection.execute("DELETE FROM menu WHERE id = ?", (slot,))
+        if result.rowcount == 0:
+            return {"error": "Menufilen findes ikke"}, 404
+    return "", 204
 
 
 @app.patch("/menu/<int:slot>")
 def rotate_menu(slot):
-    if not 1 <= slot <= MAX_MENU_SLOTS:
-        return {"error": "Menupladsen findes ikke"}, 404
+    if not 1 <= slot <= MAX_SQLITE_ID:
+        return {"error": "Menufilen findes ikke"}, 404
 
     data = request.get_json(silent=True)
     angle = data.get("angle") if isinstance(data, dict) else None
