@@ -16,14 +16,25 @@ Medarbejdere kan vælge **Fast med** eller **Tilmeld selv**. For medarbejdere, d
 
 Du skal have [uv](https://docs.astral.sh/uv/) installeret. Projektet bruger Python 3.13. Kør kommandoerne fra projektmappen.
 
-Start Flask i den første terminal:
+Start Flask og Streamlit med én kommando.
+
+```bash
+uv run frokostordning
+```
+
+Streamlit åbner en fane i din standardbrowser, når appen er klar. Du kan også åbne [http://127.0.0.1:8501](http://127.0.0.1:8501) manuelt. Stop begge servere med Ctrl+C.
+Hvis en port er optaget, kan du vælge en anden med miljøvariablen `FROKOST_API_PORT` for Flask eller `STREAMLIT_SERVER_PORT` for Streamlit.
+
+### Start serverne separat ved fejlsøgning
+
+Start Flask i den første terminal.
 
 ```bash
 uv sync
 uv run python backend.py
 ```
 
-Start Streamlit i en anden terminal, mens Flask kører:
+Start Streamlit i en anden terminal, mens Flask kører.
 
 ```bash
 uv run streamlit run main.py
@@ -34,6 +45,7 @@ uv run streamlit run main.py
 ## Projektstruktur
 
 - `main.py` indeholder Streamlit-brugerfladen. Den bruger HTTPX til at kalde Flask.
+- `frokostordning.py` starter Flask og derefter Streamlit, når Flask svarer på `/health`.
 - `backend.py` starter Flask-appen fra `backend/api.py`, som indeholder HTTP-ruterne.
 - `backend/orders.py` indeholder dagsvalg, frister, historik, måneds- og ugeoversigter, portionstal og CSV.
 - `backend/employees.py` indeholder medarbejderadministration og standardvalg.
