@@ -1,5 +1,6 @@
 import csv
 from datetime import datetime, timedelta
+from html import escape
 from io import BytesIO, StringIO
 from zoneinfo import ZoneInfo
 
@@ -10,10 +11,17 @@ from werkzeug.http import parse_options_header
 
 FLASK_URL = "http://127.0.0.1:5001"
 MEALS = ("Dagens ret", "Vegetar", "Pescetar", "Ingen frokost")
+MEAL_LABELS = {
+    "Dagens ret": "🔵 Dagens ret",
+    "Vegetar": "🟢 Vegetar",
+    "Pescetar": "🟣 Pescetar",
+    "Ingen frokost": "🔴 Ingen frokost",
+}
 PARTICIPATION_OPTIONS = ("Fast med", "Tilmeld selv")
 DEFAULT_MEALS = ("Dagens ret", "Vegetar", "Pescetar")
 MAX_MONTH_OFFSET = 3
-MENU_SLOTS = range(1, 5)
+MAX_MENU_IMAGES = 4
+MENU_IMAGE_LIMIT_MESSAGE = "Du kan højst tilføje 4 billeder. Slet et billede for at tilføje et nyt."
 
 st.title("Frokostordning")
 
@@ -204,6 +212,7 @@ def show_month_schedule(employee_id):
         meal_column.selectbox(
             f"Frokostvalg for {choice_date}",
             MEALS,
+            format_func=lambda meal: MEAL_LABELS[meal],
             key=key,
             label_visibility="collapsed",
             on_change=save_meal,
@@ -296,8 +305,9 @@ def rotate_menu_image(slot, angle):
         st.rerun()
 
 
-def show_menu_slot(slot, menu):
-    st.markdown(f"**Menu {slot}**")
+def show_menu_file(slot, menu, number):
+    label = f"Billede {number}" if menu.headers.get("Content-Type") == "image/jpeg" else f"PDF {number}"
+    st.markdown(f"**{label}**")
     if menu.headers.get("Content-Type") == "image/jpeg":
         try:
             angle = int(menu.headers.get("X-Menu-Rotation", "0"))
@@ -306,12 +316,12 @@ def show_menu_slot(slot, menu):
                 st.image(oriented.rotate(-angle, expand=True), output_format="JPEG")
         except (OSError, ValueError):
             st.error("Kunne ikke vise menubilledet.")
-            return
-        with st.container(horizontal=True, gap="xsmall"):
-            if st.button("Drej til venstre", key=f"rotate_left_{slot}"):
-                rotate_menu_image(slot, -90)
-            if st.button("Drej til højre", key=f"rotate_right_{slot}"):
-                rotate_menu_image(slot, 90)
+        else:
+            with st.container(horizontal=True, gap="xsmall"):
+                if st.button("Drej til venstre", key=f"rotate_left_{slot}"):
+                    rotate_menu_image(slot, -90)
+                if st.button("Drej til højre", key=f"rotate_right_{slot}"):
+                    rotate_menu_image(slot, 90)
     elif menu.headers.get("Content-Type") == "application/pdf":
         _, disposition = parse_options_header(menu.headers.get("Content-Disposition", ""))
         st.download_button(
@@ -325,60 +335,68 @@ def show_menu_slot(slot, menu):
     else:
         st.error("Kunne ikke vise menuen.")
 
+    if st.button(f"Slet {label.lower()}", key=f"delete_menu_{slot}"):
+        st.session_state.menu_to_delete = slot
+    if st.session_state.get("menu_to_delete") != slot:
+        return
+
+    st.warning(f"Vil du slette {label.lower()}?")
+    if st.button("Annullér sletning", key=f"cancel_menu_delete_{slot}"):
+        st.session_state.pop("menu_to_delete")
+        st.rerun()
+    if st.button("Bekræft sletning", key=f"confirm_menu_delete_{slot}"):
+        try:
+            response = httpx.delete(f"{FLASK_URL}/menu/{slot}", timeout=3.0)
+            response.raise_for_status()
+        except httpx.HTTPError:
+            st.error("Kunne ikke slette menufilen.")
+        else:
+            st.session_state.pop("menu_to_delete")
+            st.rerun()
+
 
 def show_menu():
     st.subheader("Menu")
     if st.session_state.pop("menu_saved", False):
         st.success("Menu gemt")
 
-    menus = {}
+    menus = []
     try:
-        for slot in MENU_SLOTS:
+        response = httpx.get(f"{FLASK_URL}/menus", timeout=3.0)
+        response.raise_for_status()
+        for entry in response.json():
+            slot = entry["id"]
             menu = httpx.get(f"{FLASK_URL}/menu/{slot}", timeout=3.0)
             if menu.status_code == 404:
                 continue
             menu.raise_for_status()
-            menus[slot] = menu
-    except httpx.HTTPError:
+            menus.append((slot, menu))
+    except (httpx.HTTPError, KeyError, TypeError, ValueError):
         st.error("Kunne ikke hente menuen.")
         return
 
+    image_count = sum(menu.headers.get("Content-Type") == "image/jpeg" for _, menu in menus)
+    st.write(f"{image_count} af {MAX_MENU_IMAGES} billeder")
     if menus:
-        for index, (slot, menu) in enumerate(menus.items()):
+        for index, (slot, menu) in enumerate(menus):
             if index % 2 == 0:
                 columns = st.columns(2)
             with columns[index % 2]:
-                show_menu_slot(slot, menu)
+                show_menu_file(slot, menu, index + 1)
     else:
         st.info("Der er endnu ikke uploadet en menu")
 
-    first_empty = next((slot for slot in MENU_SLOTS if slot not in menus), 1)
-    slot = st.selectbox("Menuplads", MENU_SLOTS, index=first_empty - 1, format_func=lambda slot: f"Menu {slot}")
+    if image_count >= MAX_MENU_IMAGES:
+        with st.container(horizontal=True, gap="small", vertical_alignment="center"):
+            st.button("Upload menu", disabled=True)
+            st.write(MENU_IMAGE_LIMIT_MESSAGE)
+        return
+
     selected_file = st.file_uploader("Vælg en menufil", type=("jpg", "jpeg", "pdf"), key="menu_file")
-    start_upload = st.button("Upload menu", disabled=selected_file is None)
-    if selected_file is None:
-        st.session_state.pop("menu_to_confirm", None)
-        return
-    confirmation = (slot, selected_file.file_id)
-    if start_upload:
-        st.session_state.menu_to_confirm = confirmation
-    if st.session_state.get("menu_to_confirm") != confirmation:
-        st.session_state.pop("menu_to_confirm", None)
-        return
-
-    if slot in menus:
-        st.warning(f"Den valgte fil erstatter menu {slot}.")
-    st.text(f"Ny fil til menu {slot}: {selected_file.name}")
-    with st.container(horizontal=True, gap="xsmall"):
-        confirmed = st.button("Bekræft upload", key=f"confirm_menu_{slot}_{selected_file.file_id}")
-        if st.button("Annullér"):
-            st.session_state.pop("menu_to_confirm")
-            st.rerun()
-
-    if confirmed:
+    if st.button("Upload menu", disabled=selected_file is None) and selected_file is not None:
         try:
-            response = httpx.put(
-                f"{FLASK_URL}/menu/{slot}",
+            response = httpx.post(
+                f"{FLASK_URL}/menus",
                 files={"file": (selected_file.name, selected_file.getvalue(), selected_file.type)},
                 timeout=3.0,
             )
@@ -393,7 +411,6 @@ def show_menu():
         except httpx.RequestError:
             st.error("Kunne ikke uploade menuen.")
         else:
-            st.session_state.pop("menu_to_confirm")
             st.session_state.menu_saved = True
             st.rerun()
 
@@ -456,6 +473,13 @@ def show_food_ordering():
         st.session_state.pop("preferences_employee_id", None)
     else:
         show_employee_removal(employee_id, employee_names[employee_id])
+        st.html(f"""
+            <h2 style="margin: 0; padding: 0.75rem 1rem; border-radius: 0.5rem;
+                       background: #166534; color: white; font-size: 2.25rem;
+                       font-weight: 800; line-height: 1.2; overflow-wrap: anywhere;">
+                {escape(employee_names[employee_id])}
+            </h2>
+        """)
         show_preferences(employee_id)
         show_month_schedule(employee_id)
 
