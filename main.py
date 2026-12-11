@@ -1,3 +1,4 @@
+import os
 from datetime import datetime, timedelta
 from html import escape
 from io import BytesIO
@@ -10,7 +11,7 @@ from werkzeug.http import parse_options_header
 
 from backend.orders import employee_orders_csv, portion_orders_csv
 
-FLASK_URL = "http://127.0.0.1:5001"
+FLASK_URL = os.environ.get("FROKOST_API_URL", "http://127.0.0.1:5001")
 MEALS = ("Dagens ret", "Vegetar", "Pescetar", "Ingen frokost")
 MEAL_LABELS = {
     "Dagens ret": "🔵 Dagens ret",
@@ -35,7 +36,7 @@ with st.bottom:
             response.raise_for_status()
         except httpx.HTTPError:
             st.error(
-                "Kunne ikke hente svar fra Flask. Tjek, at serveren kører på port 5001."
+                f"Kunne ikke hente svar fra Flask. Tjek, at serveren kører på {FLASK_URL}."
             )
         else:
             st.success(f"Flask svarer: {response.json()['status']}")
