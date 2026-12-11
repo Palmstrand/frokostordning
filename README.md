@@ -34,7 +34,11 @@ uv run streamlit run main.py
 ## Projektstruktur
 
 - `main.py` indeholder Streamlit-brugerfladen. Den bruger HTTPX til at kalde Flask.
-- `backend.py` indeholder Flask-API'et og gemmer data i SQLite.
+- `backend.py` starter Flask-appen fra `backend/api.py`, som indeholder HTTP-ruterne.
+- `backend/orders.py` indeholder dagsvalg, frister, historik, måneds- og ugeoversigter, portionstal og CSV.
+- `backend/employees.py` indeholder medarbejderadministration og standardvalg.
+- `backend/menu.py` validerer og håndterer menufiler.
+- `backend/database.py` åbner SQLite-forbindelser og initialiserer tabellerne.
 - `pyproject.toml` beskriver projektet og dets afhængigheder.
 
 ## UI/UX-polering
