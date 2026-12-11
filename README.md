@@ -60,6 +60,16 @@ docker compose up --build
 
 Compose kører Flask og Streamlit hver for sig. Streamlit bruger `FROKOST_API_URL` til at kontakte Flask via servicenavnet `flask`. Flask bruger `FROKOST_DB_PATH` til at gemme SQLite-filen i volumet `frokostdata`. Docker starter med sin egen database. Dagsvalg og menufiler overlever, at containerne genskabes. Brug `docker compose down` til at stoppe og fjerne containerne og beholde volumet.
 
+## Kør tests
+
+Kør API-testene fra projektmappen.
+
+```bash
+uv run python -m unittest discover -s tests -v
+```
+
+Testene bruger Flasks testklient og en midlertidig SQLite-database. De tjekker `/health`, at et gemt dagsvalg vises i månedsskemaet, og at fristen kl. 14.00 afviser en ændring og bevarer det gemte valg.
+
 ## Projektstruktur
 
 - `main.py` indeholder Streamlit-brugerfladen. Den bruger HTTPX til at kalde Flask.
