@@ -48,6 +48,18 @@ Når Flask kører, kan du åbne [Swagger UI](http://127.0.0.1:5001/docs) og afpr
 
 Swagger UI henter sine browserfiler fra unpkg og kræver internetadgang. Kald fra dokumentationen bruger den kørende Flask-app, så gemning, upload og sletning påvirker den database, appen er startet med.
 
+## Kør med Docker Compose
+
+Start Docker, og kør følgende fra projektmappen.
+
+```bash
+docker compose up --build
+```
+
+Åbn [Streamlit](http://127.0.0.1:8501) eller [Swagger UI](http://127.0.0.1:5001/docs). Hvis en port er optaget, kan du sætte `FROKOST_HOST_PORT` for Streamlit eller `FROKOST_API_PORT` for Swagger, før du starter Compose.
+
+Compose kører Flask og Streamlit hver for sig. Streamlit bruger `FROKOST_API_URL` til at kontakte Flask via servicenavnet `flask`. Flask bruger `FROKOST_DB_PATH` til at gemme SQLite-filen i volumet `frokostdata`. Docker starter med sin egen database. Dagsvalg og menufiler overlever, at containerne genskabes. Brug `docker compose down` til at stoppe og fjerne containerne og beholde volumet.
+
 ## Projektstruktur
 
 - `main.py` indeholder Streamlit-brugerfladen. Den bruger HTTPX til at kalde Flask.

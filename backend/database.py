@@ -1,3 +1,4 @@
+import os
 import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
@@ -5,7 +6,8 @@ from pathlib import Path
 from .employees import DEMO_EMPLOYEE_ID, DEMO_EMPLOYEE_NAME
 from .orders import current_order_time, first_order_day
 
-DB_PATH = Path(__file__).resolve().parent.parent / "frokostordning.sqlite3"
+DEFAULT_DB_PATH = Path(__file__).resolve().parent.parent / "frokostordning.sqlite3"
+DB_PATH = Path(os.environ.get("FROKOST_DB_PATH", DEFAULT_DB_PATH))
 MAX_SQLITE_ID = 2**63 - 1
 
 

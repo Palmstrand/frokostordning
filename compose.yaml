@@ -1,0 +1,33 @@
+services:
+  flask:
+    build: .
+    environment:
+      FROKOST_DB_PATH: /data/frokostordning.sqlite3
+    volumes:
+      - frokostdata:/data
+    ports:
+      - "127.0.0.1:${FROKOST_API_PORT:-5001}:5001"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:5001/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  streamlit:
+    build: .
+    command: ["python", "-m", "streamlit", "run", "main.py", "--server.address", "0.0.0.0", "--server.port", "8501", "--server.headless", "true"]
+    environment:
+      FROKOST_API_URL: http://flask:5001
+    depends_on:
+      flask:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FROKOST_HOST_PORT:-8501}:8501"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8501/_stcore/health', timeout=2).close()"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+volumes:
+  frokostdata:
