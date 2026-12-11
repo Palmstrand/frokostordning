@@ -16,7 +16,6 @@ MAX_MONTH_OFFSET = 3
 MENU_SLOTS = range(1, 5)
 
 st.title("Frokostordning")
-page = st.sidebar.radio("Visning", ("Bestil mad", "Bestillinger", "Menu"), key="page")
 
 with st.bottom:
     if st.button("Test forbindelsen til Flask"):
@@ -53,7 +52,11 @@ def show_preferences(employee_id):
     st.subheader("Standardvalg")
     url = f"{FLASK_URL}/employees/{employee_id}/preferences"
 
-    if st.session_state.get("preferences_employee_id") != employee_id:
+    if (
+        st.session_state.get("preferences_employee_id") != employee_id
+        or "preferences_participation" not in st.session_state
+        or "preferences_default_meal" not in st.session_state
+    ):
         try:
             response = httpx.get(url, timeout=3.0)
             response.raise_for_status()
@@ -395,61 +398,71 @@ def show_menu():
             st.rerun()
 
 
-if page == "Menu":
-    show_menu()
-    st.stop()
+def show_food_ordering():
+    if st.button("Se menu"):
+        st.switch_page(menu_page)
 
-if page == "Bestillinger":
-    show_week_orders()
-    st.stop()
+    st.subheader("Vælg medarbejder")
 
+    if st.session_state.pop("employee_added", False):
+        st.success("Medarbejderen er tilføjet.")
 
-st.button("Se menu", on_click=st.session_state.update, kwargs={"page": "Menu"})
-st.subheader("Vælg medarbejder")
+    removed_name = st.session_state.pop("removed_employee_name", None)
+    if removed_name is not None:
+        st.session_state.employee_id = None
+        st.session_state.employee_picker = None
+        st.success(f"{removed_name} er fjernet.")
 
-if st.session_state.pop("employee_added", False):
-    st.success("Medarbejderen er tilføjet.")
-
-removed_name = st.session_state.pop("removed_employee_name", None)
-if removed_name is not None:
-    st.session_state.employee_id = None
-    st.success(f"{removed_name} er fjernet.")
-
-employee_id = None
-try:
-    response = httpx.get(f"{FLASK_URL}/employees", timeout=3.0)
-    response.raise_for_status()
-    employee_names = {employee["id"]: employee["name"] for employee in response.json()}
-except (httpx.HTTPError, ValueError, KeyError, TypeError):
-    st.error("Kunne ikke hente medarbejderlisten fra Flask.")
-else:
-    if employee_names:
-        employee_id = st.selectbox(
-            "",
-            list(employee_names),
-            index=None,
-            placeholder="Vælg en medarbejder",
-            format_func=lambda employee_id: employee_names[employee_id],
-            key="employee_id",
-        )
+    employee_id = None
+    try:
+        response = httpx.get(f"{FLASK_URL}/employees", timeout=3.0)
+        response.raise_for_status()
+        employee_names = {employee["id"]: employee["name"] for employee in response.json()}
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        st.error("Kunne ikke hente medarbejderlisten fra Flask.")
     else:
-        st.info("Ingen medarbejdere")
+        if employee_names:
+            # Gem valget under en separat nøgle, så Streamlit kan genskabe widgetten efter sideskift.
+            if "employee_picker" not in st.session_state:
+                st.session_state.employee_picker = st.session_state.get("employee_id")
+            if st.session_state.employee_picker not in employee_names:
+                st.session_state.employee_picker = None
 
-with st.container(horizontal=True, gap="xsmall"):
-    if st.button("Tilføj medarbejder"):
-        st.session_state.show_employee_form = not st.session_state.get("show_employee_form", False)
-    if st.button("Fjern medarbejder", key=f"remove_{employee_id}", disabled=employee_id is None):
-        st.session_state.remove_employee_id = employee_id
+            employee_id = st.selectbox(
+                "",
+                list(employee_names),
+                index=None,
+                placeholder="Vælg en medarbejder",
+                format_func=lambda employee_id: employee_names[employee_id],
+                key="employee_picker",
+            )
+            st.session_state.employee_id = employee_id
+        else:
+            st.info("Ingen medarbejdere")
 
-if st.session_state.get("show_employee_form"):
-    show_employee_creation()
+    with st.container(horizontal=True, gap="xsmall"):
+        if st.button("Tilføj medarbejder"):
+            st.session_state.show_employee_form = not st.session_state.get("show_employee_form", False)
+        if st.button("Fjern medarbejder", key=f"remove_{employee_id}", disabled=employee_id is None):
+            st.session_state.remove_employee_id = employee_id
 
-if st.session_state.get("remove_employee_id") != employee_id:
-    st.session_state.pop("remove_employee_id", None)
+    if st.session_state.get("show_employee_form"):
+        show_employee_creation()
 
-if employee_id is None:
-    st.session_state.pop("preferences_employee_id", None)
-else:
-    show_employee_removal(employee_id, employee_names[employee_id])
-    show_preferences(employee_id)
-    show_month_schedule(employee_id)
+    if st.session_state.get("remove_employee_id") != employee_id:
+        st.session_state.pop("remove_employee_id", None)
+
+    if employee_id is None:
+        st.session_state.pop("preferences_employee_id", None)
+    else:
+        show_employee_removal(employee_id, employee_names[employee_id])
+        show_preferences(employee_id)
+        show_month_schedule(employee_id)
+
+menu_page = st.Page(show_menu, title="Menu", url_path="menu")
+navigation = st.navigation([
+    st.Page(show_food_ordering, title="Bestil mad", default=True),
+    st.Page(show_week_orders, title="Bestillinger", url_path="bestillinger"),
+    menu_page,
+])
+navigation.run()
